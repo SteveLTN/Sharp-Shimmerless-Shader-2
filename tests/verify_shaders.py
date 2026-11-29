@@ -25,6 +25,8 @@ GL_RGBA8 = 0x8058
 GL_RGBA16F = 0x881A
 GL_SRGB8_ALPHA8 = 0x8C43
 GL_FRAMEBUFFER_SRGB = 0x8DB9
+GL_TEXTURE0 = 0x84C0
+GL_TEXTURE1 = 0x84C1
 GL_UNSIGNED_BYTE = 0x1401
 GL_FLOAT = 0x1406
 GL_LINEAR = 0x2601
@@ -163,6 +165,8 @@ class GLContext:
         tex_size: tuple[int, int],
         out_size: tuple[int, int],
         params: dict[str, float] | None = None,
+        orig_tex: int | None = None,
+        orig_tex_size: tuple[int, int] | None = None,
     ) -> None:
         w_in, h_in = in_size
         w_tex, h_tex = tex_size
@@ -170,12 +174,22 @@ class GLContext:
         self._gl("BindFramebufferEXT", (U, U), GL_FRAMEBUFFER_EXT, out_fbo)
         self._gl("Viewport", (I, I, I, I), 0, 0, w_out, h_out)
         self._gl("UseProgram", (U,), program)
+        self._gl("ActiveTexture", (U,), GL_TEXTURE1)
+        self._gl("BindTexture", (U, U), GL_TEXTURE_2D, in_tex if orig_tex is None else orig_tex)
+        self._gl("ActiveTexture", (U,), GL_TEXTURE0)
         self._gl("BindTexture", (U, U), GL_TEXTURE_2D, in_tex)
 
         def uloc(name: str) -> int:
             return self._call("glGetUniformLocation", I, (U, S), program, name.encode())
 
-        for name, (vx, vy) in [("TextureSize", tex_size), ("InputSize", in_size), ("OutputSize", out_size)]:
+        uniforms_2f = [
+            ("TextureSize", tex_size),
+            ("InputSize", in_size),
+            ("OutputSize", out_size),
+            ("OrigTextureSize", orig_tex_size or tex_size),
+            ("OrigInputSize", in_size),
+        ]
+        for name, (vx, vy) in uniforms_2f:
             loc = uloc(name)
             if loc >= 0:
                 self._gl("Uniform2f", (I, F, F), loc, float(vx), float(vy))
@@ -183,9 +197,10 @@ class GLContext:
             loc = uloc(name)
             if loc >= 0:
                 self._gl("Uniform1f", (I, F), loc, float(val))
-        loc_tex = uloc("Texture")
-        if loc_tex >= 0:
-            self._gl("Uniform1i", (I, I), loc_tex, 0)
+        for name, unit in [("Texture", 0), ("OrigTexture", 1)]:
+            loc_tex = uloc(name)
+            if loc_tex >= 0:
+                self._gl("Uniform1i", (I, I), loc_tex, unit)
         loc_mvp = uloc("MVPMatrix")
         if loc_mvp >= 0:
             ident = (F * 16)(*(1.0 if i % 5 == 0 else 0.0 for i in range(16)))
@@ -288,7 +303,10 @@ class GLContext:
                 self._gl("Enable", (U,), GL_FRAMEBUFFER_SRGB)
             self.draw_pass(p0, in_tex, fbo0, in_size, tex_size, in_size, params=pass0_params)
             self._gl("Disable", (U,), GL_FRAMEBUFFER_SRGB)
-            self.draw_pass(p1, mid_tex, fbo1, in_size, fbo0_tex_size, out_size, params=pass1_params)
+            self.draw_pass(
+                p1, mid_tex, fbo1, in_size, fbo0_tex_size, out_size,
+                params=pass1_params, orig_tex=in_tex, orig_tex_size=tex_size,
+            )
             return self.read_rgba8(out_size[0], out_size[1])
         finally:
             for tid in (in_tex, mid_tex, out_tex):
@@ -462,6 +480,7 @@ def test_presets_and_structure() -> None:
                     # the float-only alpha canary must be off because sRGB8 clamps alpha to 1.0.
                     assert float(cfg["GAMMA_MODE"]) == 1.0 and float(cfg["GAMMA_OUT"]) == 2.0, f"{rel}: must use exact sRGB in/out"
                     assert float(cfg["FLOAT_FBO_CANARY"]) == 0.0, f"{rel}: must disable FLOAT_FBO_CANARY"
+                    assert float(cfg["SRGB_FBO_PROBE"]) == 1.0, f"{rel}: must enable SRGB_FBO_PROBE"
                 else:
                     assert cfg.get("float_framebuffer0") == "true", f"{rel}: pass 0 must enable float_framebuffer0"
             else:
@@ -532,7 +551,7 @@ def test_box_equivalence_and_padding(gl: GLContext) -> None:
 
 
 SRGB8_PASS0 = {"GAMMA_MODE": 1.0}
-SRGB8_PASS1 = {"GAMMA_OUT": 2.0, "SNAP_INT_AXES": 1.0, "FLOAT_FBO_CANARY": 0.0}
+SRGB8_PASS1 = {"GAMMA_OUT": 2.0, "SNAP_INT_AXES": 1.0, "FLOAT_FBO_CANARY": 0.0, "SRGB_FBO_PROBE": 1.0}
 
 
 def render_srgb8_2pass(gl: GLContext, in_rgba: bytes, in_sz, tex_sz, out_sz, filter_mode: float = 0.0) -> bytes:
@@ -743,9 +762,31 @@ def test_float_fbo_canary_fails_loud_on_rgba8(gl: GLContext) -> None:
     pixels = {(err_out[i], err_out[i + 1], err_out[i + 2]) for i in range(0, len(err_out), 4)}
     assert pixels == {(255, 0, 255)}, f"Expected solid magenta on RGBA8 fallback, got {pixels}"
 
+    def assert_magenta(out: bytes, what: str) -> None:
+        got = {(out[i], out[i + 1], out[i + 2]) for i in range(0, len(out), 4)}
+        assert got == {(255, 0, 255)}, f"Expected solid magenta for {what}, got {len(got)} distinct colors"
+
     srgb8_out = render_srgb8_2pass(gl, in_rgba, in_sz, in_sz, out_sz)
-    assert any(srgb8_out[i + 1] > 0 for i in range(0, len(srgb8_out), 4)), "sRGB8 preset falsely triggered magenta canary"
-    print("[PASS] Alpha canary: normal on RGBA16F and sRGB8 (canary off), fails loud (solid magenta) on RGBA8 fallback")
+    assert any(srgb8_out[i + 1] > 0 for i in range(0, len(srgb8_out), 4)), "sRGB8 preset falsely triggered magenta"
+
+    # sRGB8 preset when the driver silently substitutes a plain RGBA8 intermediate.
+    unorm_out = gl.render_2pass(
+        lin_src, core_src, in_rgba, in_sz, in_sz, out_sz,
+        fbo0_format="rgba8", pass0_params=SRGB8_PASS0, pass1_params={**SRGB8_PASS1, "FILTER_MODE": 0.0},
+    )
+    assert_magenta(unorm_out, "sRGB8 preset on an RGBA8 fallback")
+
+    # Emulate a GPU that decodes sRGB after bilinear filtering: sample the gamma-encoded codes with
+    # GL_LINEAR and decode afterwards, so texel centers stay exact but edge midpoints darken.
+    hook = "return COMPAT_TEXTURE_LOD(Texture, uv, 0.0).rgb;"
+    assert core_src.count(hook) == 1
+    late_decode_src = core_src.replace(hook, "return srgb_eotf(COMPAT_TEXTURE_LOD(Texture, uv, 0.0).rgb);")
+    late_out = gl.render_1pass(
+        late_decode_src, in_rgba, in_sz, in_sz, out_sz,
+        params={**SRGB8_PASS1, "FILTER_MODE": 0.0}, defines=["PARAMETER_UNIFORM"],
+    )
+    assert_magenta(late_out, "sRGB decode after filtering")
+    print("[PASS] Fail-loud magenta: float canary on RGBA8 fallback; sRGB8 probe on RGBA8 fallback & late sRGB decode")
 
 
 def test_downscale_fallback(gl: GLContext) -> None:

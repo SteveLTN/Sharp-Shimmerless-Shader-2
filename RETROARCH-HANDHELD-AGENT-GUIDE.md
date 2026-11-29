@@ -1,6 +1,6 @@
 # Agent Guide: RetroArch Handheld Deployment
 
-This guide is part of [SteveLTN/Sharp-Shimmerless-Shader-2](https://github.com/SteveLTN/Sharp-Shimmerless-Shader-2). Use the shader sources and presets from that repository, and follow this guide to recommend, install, and configure them. For Rocknix devices, also read [the Rocknix quirks guide](https://github.com/SteveLTN/Sharp-Shimmerless-Shader-2/blob/main/ROCKNIX-QUIRKS.md).
+This guide is part of [SteveLTN/Sharp-Shimmerless-Shader-2](https://github.com/SteveLTN/Sharp-Shimmerless-Shader-2). Use the shader sources and presets from that repository, and follow this guide to recommend, install, and configure them. For Rocknix devices, also read [the Rocknix quirks guide](https://github.com/SteveLTN/Sharp-Shimmerless-Shader-2/blob/main/ROCKNIX-QUIRKS.md); for Knulli devices, read [the Knulli quirks guide](https://github.com/SteveLTN/Sharp-Shimmerless-Shader-2/blob/main/KNULLI-QUIRKS.md).
 
 This guide is for AI agents and humans installing or updating Sharp-Shimmerless-2 on RetroArch handhelds and similar embedded devices. It is operating-system agnostic: discover the device's actual layout instead of assuming Rocknix paths, card numbering, account names, or configuration mechanisms.
 
@@ -54,9 +54,9 @@ Then select from the 4 symmetrical presets (identical names in both `shaders_gls
 
 The two-pass `-gamma-modern` presets set `float_framebuffer0 = true`. On legacy `gl`, RetroArch may silently substitute an 8-bit UNORM intermediate. The shader detects this with an alpha canary and intentionally displays solid magenta rather than crushing dark colors.
 
-The `-gamma-8bfbo-safe` preset instead sets `srgb_framebuffer0 = true` and disables that canary (`FLOAT_FBO_CANARY = 0`). If the driver cannot provide an sRGB framebuffer, RetroArch falls back to plain 8-bit without a magenta warning and dark shadows crush; check the RetroArch log for an sRGB FBO fallback message and compare near-black detail during the visual test.
+The `-gamma-8bfbo-safe` preset instead sets `srgb_framebuffer0 = true`, disables that alpha canary (`FLOAT_FBO_CANARY = 0`), and enables `SRGB_FBO_PROBE`. The probe also shows solid magenta, when the driver substitutes a plain 8-bit intermediate or decodes sRGB after filtering. It cannot trip on flat black or white frames, so judge it on normal gameplay. If magenta appears with this preset, offer `-non-gamma-fast` on `gl`, or Slang with `vulkan` / `glcore`.
 
-A magenta screen means the current driver/FBO path is incompatible with the 2-pass `-gamma-modern` preset. It does not identify a defective shader file. Confirm the driver and logs, then offer to switch to **`sharp-shimmerless-2-gamma-8bfbo-safe.glslp`** (stays on `gl` with linear-light gamma) or switch to Slang with `vulkan` / `glcore`.
+A magenta screen means the current driver/FBO path is incompatible with the selected 2-pass preset. It does not identify a defective shader file. Confirm the driver and logs, then offer to switch to **`sharp-shimmerless-2-gamma-8bfbo-safe.glslp`** (stays on `gl` with linear-light gamma) or switch to Slang with `vulkan` / `glcore`.
 
 ## Discover the device before deployment
 
@@ -179,5 +179,6 @@ Regardless of the method, start read-only, back up replaced files, verify checks
 Keep OS-, frontend-, and hardware-specific behavior out of this generic workflow. Consult the relevant quirks reference after discovering the target platform, and add new references as separate files so they can grow independently.
 
 - [Rocknix quirks](ROCKNIX-QUIRKS.md): currently documents the verified RK3326 storage layout, legacy `gl` limitation, launch-time configuration generation, boot-time vendor overrides, and persistent custom-autostart workaround.
+- [Knulli quirks](KNULLI-QUIRKS.md): documents the verified Knulli storage layout, `knulli.conf` shader-set selection, `ss2-presets` reference wrappers, dropbear SSH key limitation on `fuseblk`, and the observed legacy `gl` performance.
 
 A quirks reference should identify the exact OS version and hardware tested, provide mount/configuration evidence, distinguish direct edits from boot-persistent settings, and record whether runtime rendering was visually verified.

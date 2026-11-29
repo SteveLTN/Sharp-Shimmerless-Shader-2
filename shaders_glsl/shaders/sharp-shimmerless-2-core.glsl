@@ -8,22 +8,26 @@
  * (Hann) partition-of-unity kernels, plus optional linear-to-sRGB output encoding
  * with float-FBO canary detection (fails loud in solid magenta if a legacy GL
  * driver silently fell back to an 8-bit clamped intermediate FBO). Presets that
- * deliberately use an 8-bit sRGB intermediate set FLOAT_FBO_CANARY = 0.
+ * deliberately use an 8-bit sRGB intermediate set FLOAT_FBO_CANARY = 0 and instead
+ * enable SRGB_FBO_PROBE, which verifies that intermediate once per vertex.
  */
 
 #pragma parameter FILTER_MODE "Filter (0=Box, 1=Tent, 2=Hann)" 0.0 0.0 2.0 1.0
 #pragma parameter GAMMA_OUT "Gamma Output (0=Off, 1=Fast 2.0, 2=Exact sRGB)" 0.0 0.0 2.0 1.0
 #pragma parameter SNAP_INT_AXES "Snap Exact Integer Axes to Box" 1.0 0.0 1.0 1.0
 #pragma parameter FLOAT_FBO_CANARY "Require Float FBO (Magenta if Missing)" 1.0 0.0 1.0 1.0
+#pragma parameter SRGB_FBO_PROBE "Verify sRGB8 FBO (Magenta if Broken)" 0.0 0.0 1.0 1.0
 
 #if defined(VERTEX)
 
 #if __VERSION__ >= 130
 #define COMPAT_VARYING out
 #define COMPAT_ATTRIBUTE in
+#define COMPAT_TEXTURE_LOD textureLod
 #else
 #define COMPAT_VARYING varying
 #define COMPAT_ATTRIBUTE attribute
+#define COMPAT_TEXTURE_LOD texture2DLod
 #endif
 
 #ifdef GL_ES
@@ -55,6 +59,7 @@ COMPAT_VARYING SIZE_PRECISION vec2 invscale;
 COMPAT_VARYING COMPAT_PRECISION vec2 scale;
 COMPAT_VARYING SIZE_PRECISION vec2 invTextureSize;
 COMPAT_VARYING COMPAT_PRECISION vec2 use_smooth;
+COMPAT_VARYING COMPAT_PRECISION float probe_fail;
 #if USE_SPLIT_FP16
 COMPAT_VARYING COMPAT_PRECISION vec2 scale_hi;
 COMPAT_VARYING COMPAT_PRECISION vec2 scale_mid;
@@ -70,16 +75,64 @@ uniform COMPAT_PRECISION int FrameCount;
 uniform SIZE_PRECISION vec2 OutputSize;
 uniform SIZE_PRECISION vec2 TextureSize;
 uniform SIZE_PRECISION vec2 InputSize;
+uniform SIZE_PRECISION vec2 OrigTextureSize;
+uniform SIZE_PRECISION sampler2D Texture;
+uniform SIZE_PRECISION sampler2D OrigTexture;
 
 #ifdef PARAMETER_UNIFORM
 uniform COMPAT_PRECISION float SNAP_INT_AXES;
+uniform COMPAT_PRECISION float SRGB_FBO_PROBE;
 #else
 #define SNAP_INT_AXES 1.0
+#define SRGB_FBO_PROBE 0.0
 #endif
+
+vec3 srgb_eotf(vec3 c)
+{
+    return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, step(c, vec3(0.04045)));
+}
+
+vec3 probe_fbo(vec2 uv)
+{
+    return COMPAT_TEXTURE_LOD(Texture, uv, 0.0).rgb;
+}
+
+float max3(vec3 v)
+{
+    return max(v.x, max(v.y, v.z));
+}
+
+// Runs per vertex (4x per frame), so the 8x4 probe grid costs ~nothing per pixel. A real sRGB8
+// intermediate decodes texel centers to exactly the EOTF of the original frame; a silent RGBA8
+// fallback rounds linear values by up to 1/510, and decode-after-filter darkens edge midpoints
+// below the linear-light mean. Flat black/white frames cannot trip it (exact in every format).
+float srgb_fbo_probe(vec2 in_size, vec2 inv_tex, vec2 inv_orig)
+{
+    float err_store = 0.0;
+    float err_filter = 0.0;
+    for (int j = 0; j < 4; j++) {
+        for (int i = 0; i < 8; i++) {
+            vec2 t = floor((vec2(float(i), float(j)) + 0.5) * in_size / vec2(8.0, 4.0));
+            t.x = min(t.x, in_size.x - 2.0);
+            vec3 l0 = probe_fbo((t + vec2(0.5, 0.5)) * inv_tex);
+            vec3 l1 = probe_fbo((t + vec2(1.5, 0.5)) * inv_tex);
+            vec3 lm = probe_fbo((t + vec2(1.0, 0.5)) * inv_tex);
+            vec3 o0 = srgb_eotf(COMPAT_TEXTURE_LOD(OrigTexture, (t + 0.5) * inv_orig, 0.0).rgb);
+            err_store = max(err_store, max3(abs(l0 - o0)));
+            // 0.01 stays above hardware midpoint-weight error (<= 1/256 of the texel difference).
+            err_filter = max(err_filter, max3(0.5 * (l0 + l1) - lm));
+        }
+    }
+    return max(step(0.0005, err_store), step(0.01, err_filter));
+}
 
 void main()
 {
     gl_Position = MVPMatrix * VertexCoord;
+    probe_fail = 0.0;
+    if (SRGB_FBO_PROBE > 0.5) {
+        probe_fail = srgb_fbo_probe(InputSize, vec2(1.0) / TextureSize, vec2(1.0) / OrigTextureSize);
+    }
 #if defined(GL_ES)
     // GLES 2.0 vertex shaders always support highp even without fragment highp.
     highp vec2 out_hp = OutputSize;
@@ -170,6 +223,7 @@ uniform SIZE_PRECISION vec2 InputSize;
 // GLSL ES defaults sampler2D to lowp, which crushes linear-light shadow values on float FBOs.
 uniform SIZE_PRECISION sampler2D Texture;
 
+COMPAT_VARYING COMPAT_PRECISION float probe_fail;
 COMPAT_VARYING SIZE_PRECISION vec2 pixel;
 COMPAT_VARYING SIZE_PRECISION vec2 invscale;
 COMPAT_VARYING COMPAT_PRECISION vec2 scale;
@@ -196,6 +250,10 @@ uniform COMPAT_PRECISION float FLOAT_FBO_CANARY;
 
 void main()
 {
+    if (probe_fail > 0.5) {
+        FragColor = vec4(1.0, 0.0, 1.0, 1.0);
+        return;
+    }
 #if USE_SPLIT_FP16
     // Without fragment highp, centered pixel coordinates keep k + 0.5 exact in binary16
     // up to 2048 px wide, and split-FP16 subtraction avoids 0.125-0.25 texel rounding error.

@@ -103,7 +103,7 @@ Both **Slang** (`shaders_slang/`) and **GLSL** (`shaders_glsl/`) ship the exact 
 | **`sharp-shimmerless-2-gamma-modern-hq`** | 2 | Yes (`RGBA16F`) | **High-PPI displays** *(1024×768 TrimUI Brick / Pro, 720p, 1080p, 4K)* on modern drivers. Linear-light $C^1$ Tent filter (Hann selectable) for ultra-smooth scrolling; auto-snaps exact integer axes (e.g., 256 px → 1024 px = 4×) and scales $< 2\times$ back to sharp Box. |
 
 > **Seeing a solid magenta screen?**
-> Your RetroArch `gl` driver silently fell back from `float_framebuffer0 = true` to an 8-bit `RGBA8` intermediate (which would otherwise crush dark shadows `0–11/255` to pure black). The 2-pass `-gamma-modern` presets detect this via an alpha canary and show solid magenta on purpose — load **`shaders_glsl/sharp-shimmerless-2-gamma-8bfbo-safe.glslp`** (for linear-light scaling without float FBOs), or switch RetroArch's video driver to **`glcore`** / **`vulkan`** and use `shaders_slang/`.
+> On `-gamma-8bfbo-safe`, the driver either has no sRGB framebuffer or decodes it after filtering—use `-non-gamma-fast` or switch to Slang with `vulkan` / `glcore`. On `-gamma-modern`, your RetroArch `gl` driver silently fell back from `float_framebuffer0 = true` to an 8-bit `RGBA8` intermediate (which would otherwise crush dark shadows `0–11/255` to pure black). The 2-pass `-gamma-modern` presets detect this via an alpha canary and show solid magenta on purpose — load **`shaders_glsl/sharp-shimmerless-2-gamma-8bfbo-safe.glslp`** (for linear-light scaling without float FBOs), or switch RetroArch's video driver to **`glcore`** / **`vulkan`** and use `shaders_slang/`.
 
 ### Tunable Shader Parameters (RetroArch Menu)
 
@@ -112,7 +112,8 @@ Under **Quick Menu → Shaders → Shader Parameters**:
 * **`sharp-shimmerless-2-gamma-8bfbo-safe`**:
   * **`GAMMA_MODE` / `GAMMA_OUT`** — Keep the defaults (`GAMMA_MODE = 1`, `GAMMA_OUT = 2`, exact sRGB). Fast $\gamma = 2.0$ through the 8-bit sRGB intermediate crushes the darkest codes (`1–3/255`) to black.
   * **`FILTER_MODE`** / **`SNAP_INT_AXES`** — Same as the modern presets (`0` = Box default).
-  * **`FLOAT_FBO_CANARY`** — Keep at `0`: an sRGB intermediate clamps alpha, so the float-FBO magenta check must stay off. If the driver cannot create an sRGB framebuffer, RetroArch falls back to plain 8-bit and dark shadows crush instead of turning magenta—check the RetroArch log for an sRGB FBO fallback warning.
+  * **`FLOAT_FBO_CANARY`** — Keep at `0`: an sRGB intermediate clamps alpha, so the float-FBO check is replaced by `SRGB_FBO_PROBE`.
+  * **`SRGB_FBO_PROBE`** — `1` (default) shows **solid magenta** if the driver silently gave Pass 0 a plain 8-bit framebuffer instead of sRGB, or decodes sRGB after filtering. It samples 32 points per frame in the vertex shader, so it costs almost nothing. Flat black or white frames cannot trip it; the first normal frame will. Set it to `0` only if a driver shows magenta while the image is otherwise correct.
 * **`sharp-shimmerless-2-gamma-modern` & `sharp-shimmerless-2-gamma-modern-hq`**:
   * **`GAMMA_MODE` / `GAMMA_OUT`** — Default is fast $\gamma = 2.0$ (`GAMMA_MODE = 0`, `GAMMA_OUT = 1`). Set `GAMMA_MODE = 1` and `GAMMA_OUT = 2` for exact piecewise sRGB EOTF/OETF.
   * **`FILTER_MODE`** — `0` = Box (default on `-gamma-modern`), `1` = Tent (default on `-gamma-modern-hq`), `2` = Hann.
