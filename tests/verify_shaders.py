@@ -2,8 +2,8 @@
 """GPU-rendered verification suite for Sharp-Shimmerless-2 GLSL & Slang shaders.
 
 Runs real offscreen OpenGL 2.1 (GLSL 120) renders on macOS via ctypes + OpenGL.framework,
-testing 1-pass (sRGB and 8-bit-FBO-safe linear-light) and 2-pass (GL_RGBA16F) pipelines
-without third-party dependencies.
+testing 1-pass (sRGB) and 2-pass linear-light (GL_RGBA16F and 8-bit GL_SRGB8_ALPHA8 intermediate)
+pipelines without third-party dependencies.
 """
 
 from __future__ import annotations
@@ -23,6 +23,8 @@ GL_TEXTURE_2D = 0x0DE1
 GL_RGBA = 0x1908
 GL_RGBA8 = 0x8058
 GL_RGBA16F = 0x881A
+GL_SRGB8_ALPHA8 = 0x8C43
+GL_FRAMEBUFFER_SRGB = 0x8DB9
 GL_UNSIGNED_BYTE = 0x1401
 GL_FLOAT = 0x1406
 GL_LINEAR = 0x2601
@@ -246,11 +248,12 @@ class GLContext:
         out_size: tuple[int, int],
         *,
         fbo0_tex_size: tuple[int, int] | None = None,
-        fbo0_float: bool = True,
+        fbo0_format: str = "rgba16f",
         pass0_params: dict[str, float] | None = None,
         pass1_params: dict[str, float] | None = None,
     ) -> bytes:
         fbo0_tex_size = fbo0_tex_size or in_size
+        fbo0_float = fbo0_format == "rgba16f"
         p0 = self.compile_program(pass0_src, defines=["PARAMETER_UNIFORM"])
         p1 = self.compile_program(pass1_src, defines=["PARAMETER_UNIFORM"])
         in_tex = self.create_texture(tex_size[0], tex_size[1], in_rgba, linear=False)
@@ -272,14 +275,19 @@ class GLContext:
             fbo0_tex_size[1],
             pad_data,
             linear=True,
-            internal_format=GL_RGBA16F if fbo0_float else GL_RGBA8,
+            internal_format={"rgba16f": GL_RGBA16F, "rgba8": GL_RGBA8, "srgb8": GL_SRGB8_ALPHA8}[fbo0_format],
             pixel_type=GL_FLOAT if fbo0_float else GL_UNSIGNED_BYTE,
         )
         fbo0 = self.create_fbo(mid_tex)
         out_tex = self.create_texture(out_size[0], out_size[1], None, linear=False)
         fbo1 = self.create_fbo(out_tex)
         try:
+            # Desktop GL encodes writes to sRGB attachments only with GL_FRAMEBUFFER_SRGB enabled
+            # (RetroArch enables it for srgb_framebuffer passes; GLES 3 always encodes).
+            if fbo0_format == "srgb8":
+                self._gl("Enable", (U,), GL_FRAMEBUFFER_SRGB)
             self.draw_pass(p0, in_tex, fbo0, in_size, tex_size, in_size, params=pass0_params)
+            self._gl("Disable", (U,), GL_FRAMEBUFFER_SRGB)
             self.draw_pass(p1, mid_tex, fbo1, in_size, fbo0_tex_size, out_size, params=pass1_params)
             return self.read_rgba8(out_size[0], out_size[1])
         finally:
@@ -417,7 +425,7 @@ def max_rgb_diff(a: bytes, b: bytes) -> int:
 def test_presets_and_structure() -> None:
     preset_specs = [
         ("sharp-shimmerless-2-gamma-modern", 2, None),
-        ("sharp-shimmerless-2-gamma-8bfbo-safe", 1, "false"),
+        ("sharp-shimmerless-2-gamma-8bfbo-safe", 2, None),
         ("sharp-shimmerless-2-non-gamma-fast", 1, "true"),
         ("sharp-shimmerless-2-gamma-modern-hq", 2, None),
     ]
@@ -446,8 +454,16 @@ def test_presets_and_structure() -> None:
             if n == 2:
                 assert cfg.get("scale_type0") == "source", f"{rel}: pass 0 must use scale_type0 = source"
                 assert float(cfg.get("scale0", "0")) == 1.0, f"{rel}: pass 0 must use scale0 = 1.0"
-                assert cfg.get("float_framebuffer0") == "true", f"{rel}: pass 0 must enable float_framebuffer0"
                 assert cfg.get("filter_linear1") == "true", f"{rel}: pass 1 must enable filter_linear1"
+                if stem.endswith("-8bfbo-safe"):
+                    assert cfg.get("srgb_framebuffer0") == "true", f"{rel}: pass 0 must enable srgb_framebuffer0"
+                    assert "float_framebuffer0" not in cfg, f"{rel}: must not request float_framebuffer0"
+                    # Hardware sRGB decode is the exact curve, so encode/decode must both be exact sRGB;
+                    # the float-only alpha canary must be off because sRGB8 clamps alpha to 1.0.
+                    assert float(cfg["GAMMA_MODE"]) == 1.0 and float(cfg["GAMMA_OUT"]) == 2.0, f"{rel}: must use exact sRGB in/out"
+                    assert float(cfg["FLOAT_FBO_CANARY"]) == 0.0, f"{rel}: must disable FLOAT_FBO_CANARY"
+                else:
+                    assert cfg.get("float_framebuffer0") == "true", f"{rel}: pass 0 must enable float_framebuffer0"
             else:
                 assert "float_framebuffer0" not in cfg, f"{rel}: 1-pass preset must not request float_framebuffer0"
                 assert cfg.get("filter_linear0") == expected_filter0, f"{rel}: expected filter_linear0 = {expected_filter0}"
@@ -455,7 +471,6 @@ def test_presets_and_structure() -> None:
     expected_shader_stems = {
         "sharp-shimmerless-2-linearize",
         "sharp-shimmerless-2-core",
-        "sharp-shimmerless-2-8bfbo-safe",
         "sharp-shimmerless-2-fast",
     }
     for folder, ext in [("shaders_glsl/shaders", "glsl"), ("shaders_slang/shaders", "slang")]:
@@ -479,19 +494,12 @@ def test_presets_and_structure() -> None:
         src = (ROOT / rel).read_text()
         assert "uniform SIZE_PRECISION sampler2D Texture;" in src, f"{rel}: sampler2D must declare SIZE_PRECISION"
 
-    # GLSL ES 3.00 requires fragment precision declaration before `out vec4 FragColor;`.
-    safe_frag = (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-8bfbo-safe.glsl").read_text().split("#elif defined(FRAGMENT)", 1)[1]
-    assert safe_frag.index("precision highp float;") < safe_frag.index("out vec4 FragColor;"), (
-        "8bfbo-safe fragment precision must precede out vec4 FragColor for GLSL ES 3.00"
-    )
-
     print("[PASS] Symmetrical 4-preset structure (GLSL + Slang), extras layout, GLES sampler precision, and parameters")
 
 
 def test_box_equivalence_and_padding(gl: GLContext) -> None:
     core_src = (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-core.glsl").read_text()
     fast_src = (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-fast.glsl").read_text()
-    safe_src = (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-8bfbo-safe.glsl").read_text()
 
     cases = [
         ((240, 160), (256, 256), (640, 427)),
@@ -509,7 +517,6 @@ def test_box_equivalence_and_padding(gl: GLContext) -> None:
         for label, src, params, linear_in in [
             ("core(srgb)", core_src, {"FILTER_MODE": 0.0, "GAMMA_OUT": 0.0}, True),
             ("fast", fast_src, {}, True),
-            ("8bfbo-safe(srgb)", safe_src, {"FILTER_MODE": 0.0, "GAMMA_MODE": 0.0}, False),
         ]:
             got = gl.render_1pass(
                 src, in_rgba, in_sz, tex_sz, out_sz, params=params, defines=["PARAMETER_UNIFORM"], linear_input=linear_in
@@ -521,146 +528,88 @@ def test_box_equivalence_and_padding(gl: GLContext) -> None:
                 if err > max_err:
                     max_err = err
             assert max_err <= 1.5, f"{label} {in_sz}->{out_sz} (tex {tex_sz}): max_err={max_err:.2f}/255"
-    print(f"[PASS] Exact 2D box equivalence + padded-atlas safety across {len(cases)} resolutions (fast, core, 8bfbo-safe)")
+    print(f"[PASS] Exact 2D box equivalence + padded-atlas safety across {len(cases)} resolutions (fast, core)")
 
 
-def test_8bfbo_safe_linear_parity_and_shadows(gl: GLContext) -> None:
+SRGB8_PASS0 = {"GAMMA_MODE": 1.0}
+SRGB8_PASS1 = {"GAMMA_OUT": 2.0, "SNAP_INT_AXES": 1.0, "FLOAT_FBO_CANARY": 0.0}
+
+
+def render_srgb8_2pass(gl: GLContext, in_rgba: bytes, in_sz, tex_sz, out_sz, filter_mode: float = 0.0) -> bytes:
+    """Render the -gamma-8bfbo-safe pipeline: exact-sRGB linearize into GL_SRGB8_ALPHA8, then core."""
+    return gl.render_2pass(
+        (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-linearize.glsl").read_text(),
+        (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-core.glsl").read_text(),
+        in_rgba, in_sz, tex_sz, out_sz,
+        fbo0_tex_size=tex_sz,
+        fbo0_format="srgb8",
+        pass0_params=SRGB8_PASS0,
+        pass1_params={**SRGB8_PASS1, "FILTER_MODE": filter_mode},
+    )
+
+
+def test_srgb8_fbo_pipeline(gl: GLContext) -> None:
     lin_src = (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-linearize.glsl").read_text()
     core_src = (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-core.glsl").read_text()
-    safe_src = (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-8bfbo-safe.glsl").read_text()
 
-    # Covers 1-tap interior, 2-tap horizontal edge (256x240->640x480), 2-tap vertical edge
-    # (256x240->1024x768), and 4-tap 2D corners + padded atlas (240x160->640x427).
+    # The sRGB8 intermediate stores the original 8-bit codes exactly, so it must match the RGBA16F
+    # pipeline under identical exact-sRGB settings, including 2D corners and a padded atlas.
     res_cases = [
         ((256, 240), (256, 256), (640, 480)),
         ((256, 240), (256, 256), (1024, 768)),
         ((240, 160), (256, 256), (640, 427)),
     ]
-    mode_cases = [
-        ("box+gamma2", 0.0, 1.0, 0.0, 1.0),
-        ("box+srgb", 0.0, 2.0, 1.0, 2.0),
-        ("tent+gamma2", 1.0, 1.0, 0.0, 1.0),
-        ("hann+srgb", 2.0, 2.0, 1.0, 2.0),
-    ]
-    # First check 1-pass 8bfbo-safe directly against exact FP64 analytical math (<= 1.0/255)
-    # across 1-tap interior, 2-tap H/V edges, and 4-tap 2D corners with padded atlas.
-    exact_cases = [
-        ((64, 48), (64, 64), (160, 96)),
-        ((64, 48), (64, 64), (256, 154)),
-        ((60, 40), (64, 64), (160, 107)),
-    ]
-    for in_sz, tex_sz, out_sz in exact_cases:
-        in_rgba = make_pattern_rgba(in_sz[0], in_sz[1], tex_sz[0], tex_sz[1], pad_rgb=(255, 0, 255))
-        for label, fmode, safe_gm, _, _ in mode_cases:
-            got_1p = gl.render_1pass(
-                safe_src,
-                in_rgba,
-                in_sz,
-                tex_sz,
-                out_sz,
-                params={"FILTER_MODE": fmode, "GAMMA_MODE": safe_gm, "SNAP_INT_AXES": 1.0},
-                defines=["PARAMETER_UNIFORM"],
-                linear_input=False,
-            )
-            ref = exact_linear_reference_2d(in_rgba, in_sz[0], in_sz[1], tex_sz[0], out_sz[0], out_sz[1], fmode, safe_gm)
-            max_err = max(
-                max(abs(got_1p[4 * i] - r), abs(got_1p[4 * i + 1] - g), abs(got_1p[4 * i + 2] - b))
-                for i, (r, g, b) in enumerate(ref)
-            )
-            assert max_err <= 1.0, f"8bfbo-safe vs exact math {label} {in_sz}->{out_sz}: max_err={max_err:.2f}/255"
-
-    # Also verify full-resolution parity against 2-pass RGBA16F (<= 2/255 allows for GPU hardware
-    # 8-bit fixed-point bilinear weight quantization near black under sqrt() in 2-pass GL_LINEAR).
     for in_sz, tex_sz, out_sz in res_cases:
         in_rgba = make_pattern_rgba(in_sz[0], in_sz[1], tex_sz[0], tex_sz[1], pad_rgb=(255, 0, 255))
-        for label, fmode, safe_gm, p0_gm, p1_go in mode_cases:
-            got_1p = gl.render_1pass(
-                safe_src,
-                in_rgba,
-                in_sz,
-                tex_sz,
-                out_sz,
-                params={"FILTER_MODE": fmode, "GAMMA_MODE": safe_gm, "SNAP_INT_AXES": 1.0},
-                defines=["PARAMETER_UNIFORM"],
-                linear_input=False,
-            )
-            got_2p = gl.render_2pass(
-                lin_src,
-                core_src,
-                in_rgba,
-                in_sz,
-                tex_sz,
-                out_sz,
+        for fmode in (0.0, 1.0, 2.0):
+            got_srgb8 = render_srgb8_2pass(gl, in_rgba, in_sz, tex_sz, out_sz, fmode)
+            got_f16 = gl.render_2pass(
+                lin_src, core_src, in_rgba, in_sz, tex_sz, out_sz,
                 fbo0_tex_size=tex_sz,
-                fbo0_float=True,
-                pass0_params={"GAMMA_MODE": p0_gm},
-                pass1_params={"FILTER_MODE": fmode, "GAMMA_OUT": p1_go, "SNAP_INT_AXES": 1.0},
+                pass0_params=SRGB8_PASS0,
+                pass1_params={"FILTER_MODE": fmode, "GAMMA_OUT": 2.0, "SNAP_INT_AXES": 1.0},
             )
-            # Compare in linear light: hardware GL_LINEAR quantizes sub-texel weights to 8-bit
-            # fixed point (0.5/256 ~= 0.002 linear), which sqrt'(0) amplifies to ~11/255 in sRGB
-            # even though linear-light brightness differs by < 0.5%.
-            to_lin = (lambda u: (u / 255.0) ** 2) if safe_gm < 1.5 else (lambda u: srgb_to_linear(u / 255.0))
-            max_lin_diff = max(
-                max(
-                    abs(to_lin(got_1p[i]) - to_lin(got_2p[i])),
-                    abs(to_lin(got_1p[i + 1]) - to_lin(got_2p[i + 1])),
-                    abs(to_lin(got_1p[i + 2]) - to_lin(got_2p[i + 2])),
-                )
-                for i in range(0, len(got_1p), 4)
-            )
-            assert max_lin_diff <= 0.01, f"8bfbo-safe vs 2-pass {label} {in_sz}->{out_sz}: max_lin_diff={max_lin_diff:.4f}"
+            diff = max_rgb_diff(got_srgb8, got_f16)
+            assert diff <= 1, f"sRGB8 vs RGBA16F FILTER_MODE={fmode} {in_sz}->{out_sz}: max diff={diff}/255"
 
-    # Dark shadow preservation: values 0..24/255 (which crush to 0 on an 8-bit linear FBO)
-    # must survive intact with zero crushing at 3x integer scale and fractional scale.
+    # Against exact FP64 math, compared in linear light: hardware GL_LINEAR quantizes sub-texel weights
+    # to 8-bit fixed point, which the sRGB OETF slope amplifies to several /255 near black (RGBA16F
+    # shows the identical error) while linear brightness stays within ~0.6%.
+    for in_sz, tex_sz, out_sz in [((64, 48), (64, 64), (160, 96)), ((60, 40), (64, 64), (160, 107))]:
+        in_rgba = make_pattern_rgba(in_sz[0], in_sz[1], tex_sz[0], tex_sz[1], pad_rgb=(255, 0, 255))
+        for fmode in (0.0, 1.0, 2.0):
+            got = render_srgb8_2pass(gl, in_rgba, in_sz, tex_sz, out_sz, fmode)
+            ref = exact_linear_reference_2d(in_rgba, in_sz[0], in_sz[1], tex_sz[0], out_sz[0], out_sz[1], fmode, 2.0)
+            max_lin_err = max(
+                abs(srgb_to_linear(got[4 * i + ch] / 255.0) - srgb_to_linear(max(rgb[ch], 0.0) / 255.0))
+                for i, rgb in enumerate(ref)
+                for ch in range(3)
+            )
+            assert max_lin_err <= 0.0075, f"sRGB8 vs exact math FILTER_MODE={fmode} {in_sz}->{out_sz}: max_lin_err={max_lin_err:.4f}"
+
+    # Dark shadows 0..31/255 must survive exactly; a plain RGBA8 intermediate crushes them,
+    # which also proves this harness really stored 8-bit sRGB rather than float data.
     w_in, h_in = 32, 8
-    dark_buf = bytearray(4 * w_in * h_in)
-    for y in range(h_in):
-        for x in range(w_in):
-            v = x  # 0..31/255
-            off = 4 * (y * w_in + x)
-            dark_buf[off : off + 4] = bytes((v, v, v, 255))
-    for gm in (1.0, 2.0):
-        out = gl.render_1pass(
-            safe_src,
-            bytes(dark_buf),
-            (w_in, h_in),
-            (w_in, h_in),
-            (w_in * 3, h_in * 3),
-            params={"FILTER_MODE": 0.0, "GAMMA_MODE": gm, "SNAP_INT_AXES": 1.0},
-            defines=["PARAMETER_UNIFORM"],
-            linear_input=False,
-        )
-        for x in range(w_in):
-            got_v = out[4 * (x * 3 + 1)]
-            assert got_v == x, f"Dark shadow {x}/255 corrupted to {got_v}/255 (GAMMA_MODE={gm})"
+    dark = b"".join(bytes((x, x, x, 255)) for _ in range(h_in) for x in range(w_in))
+    out = render_srgb8_2pass(gl, dark, (w_in, h_in), (w_in, h_in), (w_in * 3, h_in * 3))
+    assert [out[4 * (x * 3 + 1)] for x in range(w_in)] == list(range(w_in)), "sRGB8 intermediate corrupted dark shadows"
+    crushed = gl.render_2pass(
+        lin_src, core_src, dark, (w_in, h_in), (w_in, h_in), (w_in * 3, h_in * 3),
+        fbo0_format="rgba8", pass0_params=SRGB8_PASS0, pass1_params={**SRGB8_PASS1, "FILTER_MODE": 0.0},
+    )
+    assert [crushed[4 * (x * 3 + 1)] for x in range(w_in)] != list(range(w_in)), "RGBA8 control unexpectedly kept shadows"
 
-    # Exact integer (3x, 5x) and half-integer (1.5x) scale purity: zero invscale rounding leakage
-    # on pure black/white checkerboards (even under gamma 2.0 sqrt) and zero NaN under exact sRGB.
-    for w_in, w_out, expect_exact_bw in [(240, 720, True), (240, 1200, True), (320, 480, False)]:
-        bw = bytearray(4 * w_in * 4)
-        for y in range(4):
-            for x in range(w_in):
-                v = 255 if ((x + y) % 2 == 0) else 0
-                bw[4 * (y * w_in + x) : 4 * (y * w_in + x) + 4] = bytes((v, 0, v, 255))
-        for gm in (1.0, 2.0):
-            out = gl.render_1pass(
-                safe_src, bytes(bw), (w_in, 4), (w_in, 4), (w_out, 4),
-                params={"FILTER_MODE": 0.0, "GAMMA_MODE": gm, "SNAP_INT_AXES": 1.0},
-                defines=["PARAMETER_UNIFORM"], linear_input=False,
-            )
-            if expect_exact_bw:
-                vals = {out[4 * i] for i in range(w_out * 4)}
-                assert vals == {0, 255}, f"8bfbo-safe {w_in}->{w_out} (GAMMA_MODE={gm}) leaked non-0/255 values: {sorted(vals)[:8]}"
-            # Pure-zero green channel must stay exact 0 (never NaN -> non-zero) on every edge/interior pixel.
-            assert all(out[4 * i + 1] == 0 for i in range(w_out * 4)), f"Zero channel corrupted at {w_in}->{w_out} (GAMMA_MODE={gm})"
+    # Exact integer scale (3x) on a black/white checkerboard must stay pure 0/255.
+    bw = b"".join(bytes((255 if (x + y) % 2 == 0 else 0,) * 3 + (255,)) for y in range(4) for x in range(240))
+    out = render_srgb8_2pass(gl, bw, (240, 4), (240, 4), (720, 12))
+    assert {out[4 * i] for i in range(720 * 12)} == {0, 255}, "sRGB8 3x integer scale leaked blended values"
 
-    print("[PASS] 1-pass 8bfbo-safe matches exact FP64 math (<=1/255) & 2-pass RGBA16F (<=1% linear) + 3x/5x/shadow exact")
+    print("[PASS] 2-pass sRGB8 FBO matches RGBA16F (<=1/255) & exact FP64 math (<=0.75% linear) + shadows/3x exact")
 
 
 def test_fp16_drift_immunity(gl: GLContext) -> None:
     core_src = (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-core.glsl").read_text()
     fast_src = (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-fast.glsl").read_text()
-    safe_src = (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-8bfbo-safe.glsl").read_text()
 
     # Stress COMPAT_PRECISION (mediump) scale varying on core.glsl while invscale remains highp.
     for in_sz, out_sz in [((240, 160), (1278, 852)), ((240, 160), (1272, 720))]:
@@ -682,7 +631,6 @@ def test_fp16_drift_immunity(gl: GLContext) -> None:
     for label, src, params, linear_in in [
         ("core(split-fp16)", core_src, {"FILTER_MODE": 0.0, "GAMMA_OUT": 0.0}, True),
         ("fast(split-fp16)", fast_src, {}, True),
-        ("8bfbo-safe(split-fp16)", safe_src, {"FILTER_MODE": 0.0, "GAMMA_MODE": 0.0}, False),
     ]:
         for in_sz, tex_sz, out_sz in [((320, 240), (512, 256), (960, 720)), ((240, 160), (256, 256), (1278, 852))]:
             in_rgba = make_pattern_rgba(in_sz[0], in_sz[1], tex_sz[0], tex_sz[1])
@@ -760,7 +708,7 @@ def test_fp16_drift_immunity(gl: GLContext) -> None:
                 assert abs(uv_fp16 * t_sz - 233.5) < 1e-4, f"240->1278 col 1245 drifted: {uv_fp16 * t_sz}"
         assert max_w_err <= w_tol, f"Binary16 split fallback {n_in}->{m_out}: max_w_err={max_w_err:.5f} > {w_tol}"
         assert max_uv_err <= uv_tol, f"Binary16 UV fallback {n_in}->{m_out}: max_uv_err={max_uv_err:.4f} > {uv_tol}"
-    print("[PASS] Issue #4 FP16 scale immunity + split-FP16 GPU & binary16 simulation (core, fast, 8bfbo-safe)")
+    print("[PASS] Issue #4 FP16 scale immunity + split-FP16 GPU & binary16 simulation (core, fast)")
 
 
 def test_float_fbo_canary_fails_loud_on_rgba8(gl: GLContext) -> None:
@@ -776,9 +724,8 @@ def test_float_fbo_canary_fails_loud_on_rgba8(gl: GLContext) -> None:
         in_sz,
         in_sz,
         out_sz,
-        fbo0_float=True,
         pass0_params={"GAMMA_MODE": 0.0},
-        pass1_params={"FILTER_MODE": 0.0, "GAMMA_OUT": 1.0},
+        pass1_params={"FILTER_MODE": 0.0, "GAMMA_OUT": 1.0, "FLOAT_FBO_CANARY": 1.0},
     )
     assert any(ok_out[i + 1] > 0 for i in range(0, len(ok_out), 4)), "RGBA16F falsely triggered magenta canary"
 
@@ -789,18 +736,20 @@ def test_float_fbo_canary_fails_loud_on_rgba8(gl: GLContext) -> None:
         in_sz,
         in_sz,
         out_sz,
-        fbo0_float=False,
+        fbo0_format="rgba8",
         pass0_params={"GAMMA_MODE": 0.0},
-        pass1_params={"FILTER_MODE": 0.0, "GAMMA_OUT": 1.0},
+        pass1_params={"FILTER_MODE": 0.0, "GAMMA_OUT": 1.0, "FLOAT_FBO_CANARY": 1.0},
     )
     pixels = {(err_out[i], err_out[i + 1], err_out[i + 2]) for i in range(0, len(err_out), 4)}
     assert pixels == {(255, 0, 255)}, f"Expected solid magenta on RGBA8 fallback, got {pixels}"
-    print("[PASS] Modern 2-pass alpha canary: normal on RGBA16F, fails loud (solid magenta) on RGBA8 fallback")
+
+    srgb8_out = render_srgb8_2pass(gl, in_rgba, in_sz, in_sz, out_sz)
+    assert any(srgb8_out[i + 1] > 0 for i in range(0, len(srgb8_out), 4)), "sRGB8 preset falsely triggered magenta canary"
+    print("[PASS] Alpha canary: normal on RGBA16F and sRGB8 (canary off), fails loud (solid magenta) on RGBA8 fallback")
 
 
 def test_downscale_fallback(gl: GLContext) -> None:
     core_src = (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-core.glsl").read_text()
-    safe_src = (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-8bfbo-safe.glsl").read_text()
     in_sz, out_sz = (640, 480), (320, 240)
     buf = bytearray(4 * in_sz[0] * in_sz[1])
     for y in range(in_sz[1]):
@@ -811,20 +760,18 @@ def test_downscale_fallback(gl: GLContext) -> None:
 
     for label, src, params, defines, linear_in in [
         ("core", core_src, {"FILTER_MODE": 1.0, "GAMMA_OUT": 0.0}, ["PARAMETER_UNIFORM"], True),
-        ("8bfbo-safe(gamma2)", safe_src, {"FILTER_MODE": 1.0, "GAMMA_MODE": 1.0}, ["PARAMETER_UNIFORM"], False),
-        ("8bfbo-safe(split-fp16)", safe_src, {"FILTER_MODE": 0.0, "GAMMA_MODE": 1.0}, ["PARAMETER_UNIFORM", "SHIMMERLESS_FORCE_SPLIT_FP16"], False),
+        ("core(split-fp16)", core_src, {"FILTER_MODE": 0.0, "GAMMA_OUT": 0.0}, ["PARAMETER_UNIFORM", "SHIMMERLESS_FORCE_SPLIT_FP16"], True),
     ]:
         got = gl.render_1pass(src, bytes(buf), in_sz, in_sz, out_sz, params=params, defines=defines, linear_input=linear_in)
         row = [got[4 * x] for x in range(out_sz[0])]
         assert all(row[i] <= row[i + 1] for i in range(len(row) - 1)), f"{label}: non-monotonic gradient on downscale"
         assert row[0] <= 2 and row[-1] >= 253, f"{label}: unexpected downscale endpoints: {row[0]}..{row[-1]}"
-    print("[PASS] Graceful bilinear fallback on downscaling (640x480 -> 320x240) for core and 8bfbo-safe")
+    print("[PASS] Graceful bilinear fallback on downscaling (640x480 -> 320x240) for core (highp and split-FP16)")
 
 
 def test_luminance_conservation_and_smooth_hq(gl: GLContext) -> None:
     lin_src = (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-linearize.glsl").read_text()
     core_src = (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-core.glsl").read_text()
-    safe_src = (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-8bfbo-safe.glsl").read_text()
 
     def measure_ripple(w_in: int, w_out: int, mode: str) -> float:
         totals = []
@@ -849,15 +796,9 @@ def test_luminance_conservation_and_smooth_hq(gl: GLContext) -> None:
                     lin_src, core_src, bytes(in_rgba), (w_in, 1), (w_in, 1), (w_out, 1),
                     pass0_params={"GAMMA_MODE": 1.0}, pass1_params={"FILTER_MODE": 0.0, "GAMMA_OUT": 2.0},
                 )
-            elif mode == "safe_gamma2":
-                out = gl.render_1pass(
-                    safe_src, bytes(in_rgba), (w_in, 1), (w_in, 1), (w_out, 1),
-                    params={"FILTER_MODE": 0.0, "GAMMA_MODE": 1.0}, defines=["PARAMETER_UNIFORM"], linear_input=False,
-                )
-            elif mode == "safe_srgb":
-                out = gl.render_1pass(
-                    safe_src, bytes(in_rgba), (w_in, 1), (w_in, 1), (w_out, 1),
-                    params={"FILTER_MODE": 0.0, "GAMMA_MODE": 2.0}, defines=["PARAMETER_UNIFORM"], linear_input=False,
+            elif mode in ("srgb8_box", "srgb8_tent"):
+                out = render_srgb8_2pass(
+                    gl, bytes(in_rgba), (w_in, 1), (w_in, 1), (w_out, 1), 1.0 if mode == "srgb8_tent" else 0.0
                 )
             elif mode == "tent_exact":
                 out = gl.render_2pass(
@@ -869,12 +810,6 @@ def test_luminance_conservation_and_smooth_hq(gl: GLContext) -> None:
                     lin_src, core_src, bytes(in_rgba), (w_in, 1), (w_in, 1), (w_out, 1),
                     pass0_params={"GAMMA_MODE": 1.0}, pass1_params={"FILTER_MODE": 2.0, "GAMMA_OUT": 2.0, "SNAP_INT_AXES": 1.0},
                 )
-            elif mode == "safe_tent_exact":
-                out = gl.render_1pass(
-                    safe_src, bytes(in_rgba), (w_in, 1), (w_in, 1), (w_out, 1),
-                    params={"FILTER_MODE": 1.0, "GAMMA_MODE": 2.0, "SNAP_INT_AXES": 1.0},
-                    defines=["PARAMETER_UNIFORM"], linear_input=False,
-                )
             else:
                 raise ValueError(mode)
             totals.append(sum(srgb_to_linear(out[4 * x] / 255.0) for x in range(w_out)))
@@ -883,16 +818,15 @@ def test_luminance_conservation_and_smooth_hq(gl: GLContext) -> None:
     r_fast = measure_ripple(240, 320, "fast")
     r_mod_g2 = measure_ripple(240, 320, "modern_gamma2")
     r_mod_srgb = measure_ripple(240, 320, "modern_srgb")
-    r_safe_g2 = measure_ripple(240, 320, "safe_gamma2")
-    r_safe_srgb = measure_ripple(240, 320, "safe_srgb")
+    r_srgb8 = measure_ripple(240, 320, "srgb8_box")
     assert r_fast > 0.15, f"Expected large sRGB ripple on -non-gamma-fast, got {r_fast:.3f}"
-    assert r_mod_g2 < 0.03 and r_safe_g2 < 0.03, f"Fast gamma 2.0 ripple too high: modern={r_mod_g2:.4f}, safe={r_safe_g2:.4f}"
-    assert r_mod_srgb < 0.006 and r_safe_srgb < 0.006, f"Exact sRGB ripple too high: modern={r_mod_srgb:.4f}, safe={r_safe_srgb:.4f}"
+    assert r_mod_g2 < 0.03, f"Fast gamma 2.0 ripple too high: modern={r_mod_g2:.4f}"
+    assert r_mod_srgb < 0.006 and r_srgb8 < 0.006, f"Exact sRGB ripple too high: modern={r_mod_srgb:.4f}, sRGB8={r_srgb8:.4f}"
 
     r_tent = measure_ripple(320, 1024, "tent_exact")
     r_hann = measure_ripple(320, 1024, "hann_exact")
-    r_safe_tent = measure_ripple(320, 1024, "safe_tent_exact")
-    assert r_tent < 0.006 and r_hann < 0.006 and r_safe_tent < 0.006
+    r_srgb8_tent = measure_ripple(320, 1024, "srgb8_tent")
+    assert r_tent < 0.006 and r_hann < 0.006 and r_srgb8_tent < 0.006
 
     # Integer axis snap check: 256 -> 1024 (exact 4x) must produce pure 0/255 pixels
     in_rgba = bytearray(4 * 256)
@@ -903,18 +837,12 @@ def test_luminance_conservation_and_smooth_hq(gl: GLContext) -> None:
         lin_src, core_src, bytes(in_rgba), (256, 1), (256, 1), (1024, 1),
         pass0_params={"GAMMA_MODE": 0.0}, pass1_params={"FILTER_MODE": 1.0, "GAMMA_OUT": 1.0, "SNAP_INT_AXES": 1.0},
     )
-    out_snap_1p = gl.render_1pass(
-        safe_src, bytes(in_rgba), (256, 1), (256, 1), (1024, 1),
-        params={"FILTER_MODE": 1.0, "GAMMA_MODE": 1.0, "SNAP_INT_AXES": 1.0},
-        defines=["PARAMETER_UNIFORM"], linear_input=False,
-    )
     assert {out_snap_2p[4 * x] for x in range(1024)} == {0, 255}
-    assert {out_snap_1p[4 * x] for x in range(1024)} == {0, 255}
 
     print(
         f"[PASS] Luminance ripple 240->320: fast={r_fast*100:.1f}%, modern_g2={r_mod_g2*100:.2f}%, "
-        f"safe_g2={r_safe_g2*100:.2f}%, safe_sRGB={r_safe_srgb*100:.2f}% | "
-        f"320->1024 Tent={r_tent*100:.2f}%, SafeTent={r_safe_tent*100:.2f}%, Hann={r_hann*100:.2f}% | 4x snap exact"
+        f"modern_sRGB={r_mod_srgb*100:.2f}%, sRGB8={r_srgb8*100:.2f}% | "
+        f"320->1024 Tent={r_tent*100:.2f}%, sRGB8 Tent={r_srgb8_tent*100:.2f}%, Hann={r_hann*100:.2f}% | 4x snap exact"
     )
 
 
@@ -923,7 +851,6 @@ def test_slang_syntax_parity() -> None:
     for rel in [
         "shaders_slang/shaders/sharp-shimmerless-2-linearize.slang",
         "shaders_slang/shaders/sharp-shimmerless-2-core.slang",
-        "shaders_slang/shaders/sharp-shimmerless-2-8bfbo-safe.slang",
         "shaders_slang/shaders/sharp-shimmerless-2-fast.slang",
     ]:
         src = (ROOT / rel).read_text()
@@ -935,7 +862,7 @@ def test_slang_syntax_parity() -> None:
         push_block = src.split("layout(push_constant) uniform Push", 1)[1].split("}", 1)[0]
         for pname in re.findall(r"#pragma\s+parameter\s+(\w+)", src):
             assert re.search(rf"\bfloat\s+{pname}\b", push_block), f"{rel} parameter {pname} missing from Push block"
-    print("[PASS] Slang shader structural & push-constant parameter checks (all 4 shaders)")
+    print("[PASS] Slang shader structural & push-constant parameter checks (all 3 shaders)")
 
 
 def main() -> int:
@@ -943,7 +870,7 @@ def main() -> int:
     print(f"OpenGL context: {gl.version}")
     test_presets_and_structure()
     test_box_equivalence_and_padding(gl)
-    test_8bfbo_safe_linear_parity_and_shadows(gl)
+    test_srgb8_fbo_pipeline(gl)
     test_fp16_drift_immunity(gl)
     test_float_fbo_canary_fails_loud_on_rgba8(gl)
     test_downscale_fallback(gl)

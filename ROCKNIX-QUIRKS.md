@@ -12,9 +12,10 @@ The following details were verified on one Rocknix `20261101` RK3326 handheld on
 
 - ARM Mali-G31 with OpenGL ES 3.2 and Vulkan 1.3 support.
 - RetroArch built with GLSL, Slang, OpenGL, OpenGLES, and Vulkan support.
-- Local GPU verification passed, including the 1-pass `8bfbo-safe` linear-light shader, the 2-pass `RGBA16F` pipeline, and the magenta canary test.
+- Local GPU verification passed for the 2-pass `RGBA16F` pipeline and the magenta canary test, and for the former 1-pass `8bfbo-safe` shader (since replaced).
 - Legacy `gl` plus the 2-pass `-gamma-modern` GLSL preset **did not work** on this image. RetroArch logged that floating-point FBOs were unsupported, fell back to UNORM, and displayed solid magenta.
-- On legacy `gl`, use **`shaders_glsl/sharp-shimmerless-2-gamma-8bfbo-safe.glslp`** for 1-pass linear-light scaling without a floating-point FBO (or **`sharp-shimmerless-2-non-gamma-fast.glslp`** for maximum speed). Both still require an on-device visual check on this image.
+- The former 1-pass `8bfbo-safe` shader ran visibly below 60 FPS on legacy `gl` on this hardware even though RetroArch's FPS counter showed 60; `non-gamma-fast` and no shader ran smoothly.
+- On legacy `gl`, use **`shaders_glsl/sharp-shimmerless-2-gamma-8bfbo-safe.glslp`**, now a 2-pass preset with an 8-bit sRGB intermediate (or **`sharp-shimmerless-2-non-gamma-fast.glslp`** for maximum speed). The sRGB-intermediate version has not yet been run on this image: confirm smooth motion, a normal image, and intact near-black detail.
 - Vulkan detected the Mali-G31, and the Vulkan/Slang configuration was installed. Runtime visual validation is still required; do not describe it as confirmed working solely from driver detection.
 
 ### TF1 and TF2 storage mapping

@@ -16,7 +16,7 @@ This fork builds on the original shader with additional correctness fixes, handh
 - Fixed edge accuracy and out-of-range sampling on OpenGL ES devices with limited fragment-shader precision.
 - Avoided FP16 overflow on devices without `highp` fragment support, reducing graphical artifacts on low-power handheld GPUs.
 - Added an analytical zero-division filtering core shared by the GLSL and Slang implementations.
-- Added a **1-pass 8-bit-FBO-safe linear-light preset** (`sharp-shimmerless-2-gamma-8bfbo-safe`) with adaptive 1/2/4-tap sampling and fast $\gamma = 2.0$ math—bringing gamma-corrected scaling to legacy `gl` / GLES drivers without needing a floating-point framebuffer and ~3–4× lighter than the original upstream gamma shader.
+- Added an **8-bit-FBO-safe linear-light preset** (`sharp-shimmerless-2-gamma-8bfbo-safe`) that stores the linearized image in an 8-bit **sRGB** intermediate framebuffer (`SRGB8_ALPHA8`). The GPU decodes it back to linear light before hardware bilinear filtering, so legacy `gl` / GLES drivers without floating-point framebuffers get exact-sRGB linear-light scaling at the cost of the 2-pass modern presets.
 - Added **2-pass modern linear-light presets** (`sharp-shimmerless-2-gamma-modern` and `sharp-shimmerless-2-gamma-modern-hq`) with Box, $C^1$ Tent, and selectable Hann filtering, while preserving sharp integer-scaled axes.
 - Added a single-pass single-tap fast sRGB preset (`sharp-shimmerless-2-non-gamma-fast`) for maximum speed.
 - Added explicit detection of unsupported 8-bit framebuffer fallback in the 2-pass modern presets (displays solid magenta rather than silently producing crushed shadows).
@@ -26,7 +26,7 @@ This fork builds on the original shader with additional correctness fixes, handh
 Both **`shaders_glsl/`** and **`shaders_slang/`** ship the same **4 symmetrical presets** with identical names:
 
 - **`sharp-shimmerless-2-gamma-modern`** and **`sharp-shimmerless-2-gamma-modern-hq`** use two passes with a filterable floating-point intermediate framebuffer (`RGBA16F`). Pass 0 linearizes once at `1× source` and Pass 1 performs a single hardware bilinear tap, making them scale best at 1080p–4K and in Exact sRGB / Tent / Hann modes on modern drivers (`vulkan`, `glcore`, `metal`, `d3d11/12`, or desktop `gl` with float FBOs).
-- **`sharp-shimmerless-2-gamma-8bfbo-safe`** uses **one pass with no intermediate framebuffer**, avoiding RetroArch legacy `gl`'s 8-bit FBO fallback completely. It uses adaptive 1/2/4-tap nearest sampling (skipping gamma math entirely on interior pixels and doing only 2 taps on 1D edges) with fast $\gamma = 2.0$ (`c * c` / `sqrt`) by default.
+- **`sharp-shimmerless-2-gamma-8bfbo-safe`** uses the same two passes with an **8-bit sRGB intermediate** (`srgb_framebuffer0 = true`, typically available on OpenGL ES 3.0+). Pass 0 writes exact-sRGB linear light, which the sRGB encoding stores as the game's original 8-bit codes (lossless, no shadow crushing); Pass 1 reads it back decoded to linear light through one hardware bilinear tap and re-encodes with exact sRGB. Accuracy matches the `RGBA16F` presets in exact-sRGB mode.
 - **`sharp-shimmerless-2-non-gamma-fast`** uses one pass and a single hardware bilinear tap with zero divisions and no gamma conversion—the fastest option, trading linear-light edge brightness for minimum GPU cost.
 
 On older OpenGL ES devices using RetroArch's legacy **`gl`** driver where floating-point FBOs are unsupported, use **`shaders_glsl/sharp-shimmerless-2-gamma-8bfbo-safe.glslp`** for linear-light scaling (or **`shaders_glsl/sharp-shimmerless-2-non-gamma-fast.glslp`** for maximum speed). If a 2-pass `-gamma-modern` preset displays a solid magenta image, switch to `-gamma-8bfbo-safe` or switch RetroArch's video driver to `vulkan` / `glcore` with `shaders_slang/`.
@@ -98,7 +98,7 @@ Both **Slang** (`shaders_slang/`) and **GLSL** (`shaders_glsl/`) ship the exact 
 | Preset Name (`.slangp` / `.glslp`) | Passes | Float FBO? | Recommended For |
 | :--- | :---: | :---: | :--- |
 | **`sharp-shimmerless-2-gamma-modern`** | 2 | Yes (`RGBA16F`) | **Modern drivers** (`vulkan`, `glcore`, `metal`, `d3d11/12`, desktop `gl`) on 640×480 handhelds & general displays. Linear-light exact box filter with a single hardware bilinear tap in Pass 1. |
-| **`sharp-shimmerless-2-gamma-8bfbo-safe`** | 1 | **No** | **Legacy `gl` / GLES drivers without float FBOs** (and any driver wanting zero FBO overhead). Adaptive 1/2/4-tap linear-light scaling with fast $\gamma = 2.0$ (`c * c` / `sqrt`)—immune to 8-bit FBO shadow crushing. |
+| **`sharp-shimmerless-2-gamma-8bfbo-safe`** | 2 | **No** (8-bit sRGB) | **Legacy `gl` / GLES 3 drivers without float FBOs.** Exact-sRGB linear-light box filter through an `SRGB8_ALPHA8` intermediate and a single hardware bilinear tap—same accuracy and similar cost to `-gamma-modern`. |
 | **`sharp-shimmerless-2-non-gamma-fast`** | 1 | **No** | **Maximum speed / battery** on ultra-low-power GPUs. Zero-division 1-tap sRGB box filter (trades linear-light edge brightness for minimum GPU cost). |
 | **`sharp-shimmerless-2-gamma-modern-hq`** | 2 | Yes (`RGBA16F`) | **High-PPI displays** *(1024×768 TrimUI Brick / Pro, 720p, 1080p, 4K)* on modern drivers. Linear-light $C^1$ Tent filter (Hann selectable) for ultra-smooth scrolling; auto-snaps exact integer axes (e.g., 256 px → 1024 px = 4×) and scales $< 2\times$ back to sharp Box. |
 
@@ -110,16 +110,17 @@ Both **Slang** (`shaders_slang/`) and **GLSL** (`shaders_glsl/`) ship the exact 
 Under **Quick Menu → Shaders → Shader Parameters**:
 
 * **`sharp-shimmerless-2-gamma-8bfbo-safe`**:
-  * **`GAMMA_MODE`** — `0` = Off (sRGB), `1` = Fast $\gamma = 2.0$ (default), `2` = Exact piecewise sRGB.
-  * **`FILTER_MODE`** — `0` = Box (default), `1` = Tent ($C^1$), `2` = Raised-Cosine / Hann.
-  * **`SNAP_INT_AXES`** — `1` (default) keeps exact integer axes razor-sharp in Box mode even when Tent/Hann is selected.
+  * **`GAMMA_MODE` / `GAMMA_OUT`** — Keep the defaults (`GAMMA_MODE = 1`, `GAMMA_OUT = 2`, exact sRGB). Fast $\gamma = 2.0$ through the 8-bit sRGB intermediate crushes the darkest codes (`1–3/255`) to black.
+  * **`FILTER_MODE`** / **`SNAP_INT_AXES`** — Same as the modern presets (`0` = Box default).
+  * **`FLOAT_FBO_CANARY`** — Keep at `0`: an sRGB intermediate clamps alpha, so the float-FBO magenta check must stay off. If the driver cannot create an sRGB framebuffer, RetroArch falls back to plain 8-bit and dark shadows crush instead of turning magenta—check the RetroArch log for an sRGB FBO fallback warning.
 * **`sharp-shimmerless-2-gamma-modern` & `sharp-shimmerless-2-gamma-modern-hq`**:
   * **`GAMMA_MODE` / `GAMMA_OUT`** — Default is fast $\gamma = 2.0$ (`GAMMA_MODE = 0`, `GAMMA_OUT = 1`). Set `GAMMA_MODE = 1` and `GAMMA_OUT = 2` for exact piecewise sRGB EOTF/OETF.
   * **`FILTER_MODE`** — `0` = Box (default on `-gamma-modern`), `1` = Tent (default on `-gamma-modern-hq`), `2` = Hann.
   * **`SNAP_INT_AXES`** — `1` (default) snaps exact integer axes back to sharp Box.
+  * **`FLOAT_FBO_CANARY`** — `1` (default) shows solid magenta if the float intermediate silently fell back to 8-bit.
 
 ### Color Correction (GBA / GBC)
-Core-side color correction (mGBA, Gambatte, SameBoy) outputs standard sRGB prior to shader execution and works seamlessly with all presets. If using shader-side color correction (`gba-color` / `gbc-color`), prepend it at `1x source` *before* `sharp-shimmerless-2-linearize` (or before `sharp-shimmerless-2-8bfbo-safe`) rather than after scaling.
+Core-side color correction (mGBA, Gambatte, SameBoy) outputs standard sRGB prior to shader execution and works seamlessly with all presets. If using shader-side color correction (`gba-color` / `gbc-color`), prepend it at `1x source` *before* `sharp-shimmerless-2-linearize` rather than after scaling.
 
 ### Extra GLSL Variants (`shaders_glsl/extras/`)
 

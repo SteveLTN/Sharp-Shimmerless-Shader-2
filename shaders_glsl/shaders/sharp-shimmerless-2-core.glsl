@@ -7,12 +7,14 @@
  * with zero fragment divisions. Supports exact Box, C1 Tent, and Raised-Cosine
  * (Hann) partition-of-unity kernels, plus optional linear-to-sRGB output encoding
  * with float-FBO canary detection (fails loud in solid magenta if a legacy GL
- * driver silently fell back to an 8-bit clamped intermediate FBO).
+ * driver silently fell back to an 8-bit clamped intermediate FBO). Presets that
+ * deliberately use an 8-bit sRGB intermediate set FLOAT_FBO_CANARY = 0.
  */
 
 #pragma parameter FILTER_MODE "Filter (0=Box, 1=Tent, 2=Hann)" 0.0 0.0 2.0 1.0
 #pragma parameter GAMMA_OUT "Gamma Output (0=Off, 1=Fast 2.0, 2=Exact sRGB)" 0.0 0.0 2.0 1.0
 #pragma parameter SNAP_INT_AXES "Snap Exact Integer Axes to Box" 1.0 0.0 1.0 1.0
+#pragma parameter FLOAT_FBO_CANARY "Require Float FBO (Magenta if Missing)" 1.0 0.0 1.0 1.0
 
 #if defined(VERTEX)
 
@@ -185,9 +187,11 @@ COMPAT_VARYING COMPAT_PRECISION vec2 center_err_v;
 #ifdef PARAMETER_UNIFORM
 uniform COMPAT_PRECISION float FILTER_MODE;
 uniform COMPAT_PRECISION float GAMMA_OUT;
+uniform COMPAT_PRECISION float FLOAT_FBO_CANARY;
 #else
 #define FILTER_MODE 0.0
 #define GAMMA_OUT 0.0
+#define FLOAT_FBO_CANARY 1.0
 #endif
 
 void main()
@@ -244,7 +248,7 @@ void main()
 
     if (GAMMA_OUT > 0.5) {
         // Fail loudly in solid magenta if Pass 0's float_framebuffer fell back to clamped 8-bit RGBA8.
-        if (sample_rgba.a < 1.5) {
+        if (FLOAT_FBO_CANARY > 0.5 && sample_rgba.a < 1.5) {
             FragColor = vec4(1.0, 0.0, 1.0, 1.0);
             return;
         }

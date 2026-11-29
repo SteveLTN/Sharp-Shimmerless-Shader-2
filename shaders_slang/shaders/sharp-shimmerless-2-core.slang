@@ -7,12 +7,14 @@
  *
  * Unified analytical shimmerless scaler using a single hardware bilinear fetch
  * with zero fragment divisions. Supports exact Box, C1 Tent, and Raised-Cosine
- * (Hann) partition-of-unity kernels, plus optional linear-to-sRGB output encoding.
+ * (Hann) partition-of-unity kernels, plus optional linear-to-sRGB output encoding
+ * with a float-FBO alpha canary (disable via FLOAT_FBO_CANARY for sRGB8 intermediates).
  */
 
 #pragma parameter FILTER_MODE "Filter (0=Box, 1=Tent, 2=Hann)" 0.0 0.0 2.0 1.0
 #pragma parameter GAMMA_OUT "Gamma Output (0=Off, 1=Fast 2.0, 2=Exact sRGB)" 0.0 0.0 2.0 1.0
 #pragma parameter SNAP_INT_AXES "Snap Exact Integer Axes to Box" 1.0 0.0 1.0 1.0
+#pragma parameter FLOAT_FBO_CANARY "Require Float FBO (Magenta if Missing)" 1.0 0.0 1.0 1.0
 
 layout(push_constant) uniform Push
 {
@@ -23,6 +25,7 @@ layout(push_constant) uniform Push
     float FILTER_MODE;
     float GAMMA_OUT;
     float SNAP_INT_AXES;
+    float FLOAT_FBO_CANARY;
 } params;
 
 layout(std140, set = 0, binding = 0) uniform UBO
@@ -87,7 +90,7 @@ void main()
 
     if (params.GAMMA_OUT > 0.5) {
         // Fail loudly in solid magenta if Pass 0 did not provide an unclamped float FBO.
-        if (sample_rgba.a < 1.5) {
+        if (params.FLOAT_FBO_CANARY > 0.5 && sample_rgba.a < 1.5) {
             FragColor = vec4(1.0, 0.0, 1.0, 1.0);
             return;
         }

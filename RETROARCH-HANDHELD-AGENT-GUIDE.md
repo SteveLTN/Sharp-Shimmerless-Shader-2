@@ -48,11 +48,13 @@ Then select from the 4 symmetrical presets (identical names in both `shaders_gls
 | Preset | Passes | Float FBO | Intended use |
 | --- | ---: | :---: | --- |
 | `sharp-shimmerless-2-gamma-modern` | 2 | Yes | Default for modern drivers (`vulkan`, `glcore`, `metal`, `d3d11/12`, desktop `gl`) on 640×480 / general displays. |
-| `sharp-shimmerless-2-gamma-8bfbo-safe` | 1 | No | Recommended linear-light preset for legacy `gl` / GLES drivers without float FBOs (adaptive 1/2/4-tap fast γ = 2.0, zero FBO overhead). |
+| `sharp-shimmerless-2-gamma-8bfbo-safe` | 2 | No (8-bit sRGB) | Recommended linear-light preset for legacy `gl` / GLES 3 drivers without float FBOs. Exact sRGB through an `SRGB8_ALPHA8` intermediate; similar cost to `-gamma-modern`. |
 | `sharp-shimmerless-2-non-gamma-fast` | 1 | No | Maximum-speed 1-tap sRGB path for ultra-constrained GPUs. |
 | `sharp-shimmerless-2-gamma-modern-hq` | 2 | Yes | Smooth Tent/Hann filter with integer-axis snap for high-PPI displays on modern drivers. |
 
 The two-pass `-gamma-modern` presets set `float_framebuffer0 = true`. On legacy `gl`, RetroArch may silently substitute an 8-bit UNORM intermediate. The shader detects this with an alpha canary and intentionally displays solid magenta rather than crushing dark colors.
+
+The `-gamma-8bfbo-safe` preset instead sets `srgb_framebuffer0 = true` and disables that canary (`FLOAT_FBO_CANARY = 0`). If the driver cannot provide an sRGB framebuffer, RetroArch falls back to plain 8-bit without a magenta warning and dark shadows crush; check the RetroArch log for an sRGB FBO fallback message and compare near-black detail during the visual test.
 
 A magenta screen means the current driver/FBO path is incompatible with the 2-pass `-gamma-modern` preset. It does not identify a defective shader file. Confirm the driver and logs, then offer to switch to **`sharp-shimmerless-2-gamma-8bfbo-safe.glslp`** (stays on `gl` with linear-light gamma) or switch to Slang with `vulkan` / `glcore`.
 
