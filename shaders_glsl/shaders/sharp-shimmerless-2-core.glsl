@@ -16,7 +16,7 @@
 #pragma parameter GAMMA_OUT "Gamma Output (0=Off, 1=Fast 2.0, 2=Exact sRGB)" 0.0 0.0 2.0 1.0
 #pragma parameter SNAP_INT_AXES "Snap Exact Integer Axes to Box" 1.0 0.0 1.0 1.0
 #pragma parameter FLOAT_FBO_CANARY "Require Float FBO (Magenta if Missing)" 1.0 0.0 1.0 1.0
-#pragma parameter SRGB_FBO_PROBE "Verify sRGB8 FBO (Magenta if Broken)" 0.0 0.0 1.0 1.0
+#pragma parameter SRGB_FBO_PROBE "Verify sRGB8 FBO (Cyan/Yellow/Green if Broken)" 0.0 0.0 1.0 1.0
 
 #if defined(VERTEX)
 
@@ -59,7 +59,7 @@ COMPAT_VARYING SIZE_PRECISION vec2 invscale;
 COMPAT_VARYING COMPAT_PRECISION vec2 scale;
 COMPAT_VARYING SIZE_PRECISION vec2 invTextureSize;
 COMPAT_VARYING COMPAT_PRECISION vec2 use_smooth;
-COMPAT_VARYING COMPAT_PRECISION float probe_fail;
+COMPAT_VARYING COMPAT_PRECISION float probe_code;
 #if USE_SPLIT_FP16
 COMPAT_VARYING COMPAT_PRECISION vec2 scale_hi;
 COMPAT_VARYING COMPAT_PRECISION vec2 scale_mid;
@@ -106,9 +106,12 @@ float max3(vec3 v)
 // intermediate decodes texel centers to exactly the EOTF of the original frame; a silent RGBA8
 // fallback rounds linear values by up to 1/510, and decode-after-filter darkens edge midpoints
 // below the linear-light mean. Flat black/white frames cannot trip it (exact in every format).
+// Returns a failure code for the fragment stage: 0 = OK, 1 = not sRGB8 storage, 2 = sRGB decoded
+// after filtering, 3 = Original matches the intermediate only when flipped (a probe false alarm).
 float srgb_fbo_probe(vec2 in_size, vec2 inv_tex, vec2 inv_orig)
 {
     float err_store = 0.0;
+    float err_flip = 0.0;
     float err_filter = 0.0;
     for (int j = 0; j < 4; j++) {
         for (int i = 0; i < 8; i++) {
@@ -118,20 +121,29 @@ float srgb_fbo_probe(vec2 in_size, vec2 inv_tex, vec2 inv_orig)
             vec3 l1 = probe_fbo((t + vec2(1.5, 0.5)) * inv_tex);
             vec3 lm = probe_fbo((t + vec2(1.0, 0.5)) * inv_tex);
             vec3 o0 = srgb_eotf(COMPAT_TEXTURE_LOD(OrigTexture, (t + 0.5) * inv_orig, 0.0).rgb);
+            vec2 t_flip = vec2(t.x + 0.5, in_size.y - t.y - 0.5);
+            vec3 o_flip = srgb_eotf(COMPAT_TEXTURE_LOD(OrigTexture, t_flip * inv_orig, 0.0).rgb);
             err_store = max(err_store, max3(abs(l0 - o0)));
+            err_flip = max(err_flip, max3(abs(l0 - o_flip)));
             // 0.01 stays above hardware midpoint-weight error (<= 1/256 of the texel difference).
             err_filter = max(err_filter, max3(0.5 * (l0 + l1) - lm));
         }
     }
-    return max(step(0.0005, err_store), step(0.01, err_filter));
+    if (err_store > 0.0005 && err_flip <= 0.0005) {
+        return 3.0;
+    }
+    if (err_filter > 0.01) {
+        return 2.0;
+    }
+    return step(0.0005, err_store);
 }
 
 void main()
 {
     gl_Position = MVPMatrix * VertexCoord;
-    probe_fail = 0.0;
+    probe_code = 0.0;
     if (SRGB_FBO_PROBE > 0.5) {
-        probe_fail = srgb_fbo_probe(InputSize, vec2(1.0) / TextureSize, vec2(1.0) / OrigTextureSize);
+        probe_code = srgb_fbo_probe(InputSize, vec2(1.0) / TextureSize, vec2(1.0) / OrigTextureSize);
     }
 #if defined(GL_ES)
     // GLES 2.0 vertex shaders always support highp even without fragment highp.
@@ -223,7 +235,7 @@ uniform SIZE_PRECISION vec2 InputSize;
 // GLSL ES defaults sampler2D to lowp, which crushes linear-light shadow values on float FBOs.
 uniform SIZE_PRECISION sampler2D Texture;
 
-COMPAT_VARYING COMPAT_PRECISION float probe_fail;
+COMPAT_VARYING COMPAT_PRECISION float probe_code;
 COMPAT_VARYING SIZE_PRECISION vec2 pixel;
 COMPAT_VARYING SIZE_PRECISION vec2 invscale;
 COMPAT_VARYING COMPAT_PRECISION vec2 scale;
@@ -250,8 +262,11 @@ uniform COMPAT_PRECISION float FLOAT_FBO_CANARY;
 
 void main()
 {
-    if (probe_fail > 0.5) {
-        FragColor = vec4(1.0, 0.0, 1.0, 1.0);
+    // One solid color per probe failure, distinct from the float canary's magenta:
+    // cyan = not sRGB8 storage, yellow = decoded after filtering, green = flipped Original (false alarm).
+    if (probe_code > 0.5) {
+        FragColor = probe_code > 2.5 ? vec4(0.0, 1.0, 0.0, 1.0)
+                  : (probe_code > 1.5 ? vec4(1.0, 1.0, 0.0, 1.0) : vec4(0.0, 1.0, 1.0, 1.0));
         return;
     }
 #if USE_SPLIT_FP16

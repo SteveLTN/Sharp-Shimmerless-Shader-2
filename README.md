@@ -23,7 +23,7 @@ This fork builds on the original shader with additional correctness fixes, handh
 
 ## Compatibility and Performance Costs
 
-Both **`shaders_glsl/`** and **`shaders_slang/`** ship the same **4 symmetrical presets** with identical names:
+Both **`shaders_glsl/`** and **`shaders_slang/`** ship the same **5 symmetrical presets** with identical names:
 
 - **`sharp-shimmerless-2-gamma-modern`** and **`sharp-shimmerless-2-gamma-modern-hq`** use two passes with a filterable floating-point intermediate framebuffer (`RGBA16F`). Pass 0 linearizes once at `1× source` and Pass 1 performs a single hardware bilinear tap, making them scale best at 1080p–4K and in Exact sRGB / Tent / Hann modes on modern drivers (`vulkan`, `glcore`, `metal`, `d3d11/12`, or desktop `gl` with float FBOs).
 - **`sharp-shimmerless-2-gamma-8bfbo-safe`** uses the same two passes with an **8-bit sRGB intermediate** (`srgb_framebuffer0 = true`, typically available on OpenGL ES 3.0+). Pass 0 writes exact-sRGB linear light, which the sRGB encoding stores as the game's original 8-bit codes (lossless, no shadow crushing); Pass 1 reads it back decoded to linear light through one hardware bilinear tap and re-encodes with exact sRGB. Accuracy matches the `RGBA16F` presets in exact-sRGB mode.
@@ -99,11 +99,14 @@ Both **Slang** (`shaders_slang/`) and **GLSL** (`shaders_glsl/`) ship the exact 
 | :--- | :---: | :---: | :--- |
 | **`sharp-shimmerless-2-gamma-modern`** | 2 | Yes (`RGBA16F`) | **Modern drivers** (`vulkan`, `glcore`, `metal`, `d3d11/12`, desktop `gl`) on 640×480 handhelds & general displays. Linear-light exact box filter with a single hardware bilinear tap in Pass 1. |
 | **`sharp-shimmerless-2-gamma-8bfbo-safe`** | 2 | **No** (8-bit sRGB) | **Legacy `gl` / GLES 3 drivers without float FBOs.** Exact-sRGB linear-light box filter through an `SRGB8_ALPHA8` intermediate and a single hardware bilinear tap—same accuracy and similar cost to `-gamma-modern`. |
+| **`sharp-shimmerless-2-gamma-8bfbo-safe-slow`** | 1 | **No** | **Last-resort linear-light fallback** when `-gamma-8bfbo-safe` shows cyan/yellow (no working sRGB intermediate). Adaptive 1/2/4-tap gamma math per output pixel—correct but **slow** on low-end GPUs (~20–30 FPS at 640×480 on RK3326 legacy `gl`). |
 | **`sharp-shimmerless-2-non-gamma-fast`** | 1 | **No** | **Maximum speed / battery** on ultra-low-power GPUs. Zero-division 1-tap sRGB box filter (trades linear-light edge brightness for minimum GPU cost). |
 | **`sharp-shimmerless-2-gamma-modern-hq`** | 2 | Yes (`RGBA16F`) | **High-PPI displays** *(1024×768 TrimUI Brick / Pro, 720p, 1080p, 4K)* on modern drivers. Linear-light $C^1$ Tent filter (Hann selectable) for ultra-smooth scrolling; auto-snaps exact integer axes (e.g., 256 px → 1024 px = 4×) and scales $< 2\times$ back to sharp Box. |
 
+> **Seeing a solid cyan, yellow, or green screen on `-gamma-8bfbo-safe`?** Cyan or yellow: the driver cannot run this preset—use `-non-gamma-fast` or switch to Slang with `vulkan` / `glcore`. Green: the probe misread this driver; set `SRGB_FBO_PROBE = 0` and please report it.
+>
 > **Seeing a solid magenta screen?**
-> On `-gamma-8bfbo-safe`, the driver either has no sRGB framebuffer or decodes it after filtering—use `-non-gamma-fast` or switch to Slang with `vulkan` / `glcore`. On `-gamma-modern`, your RetroArch `gl` driver silently fell back from `float_framebuffer0 = true` to an 8-bit `RGBA8` intermediate (which would otherwise crush dark shadows `0–11/255` to pure black). The 2-pass `-gamma-modern` presets detect this via an alpha canary and show solid magenta on purpose — load **`shaders_glsl/sharp-shimmerless-2-gamma-8bfbo-safe.glslp`** (for linear-light scaling without float FBOs), or switch RetroArch's video driver to **`glcore`** / **`vulkan`** and use `shaders_slang/`.
+> On `-gamma-modern`, your RetroArch `gl` driver silently fell back from `float_framebuffer0 = true` to an 8-bit `RGBA8` intermediate (which would otherwise crush dark shadows `0–11/255` to pure black). The 2-pass `-gamma-modern` presets detect this via an alpha canary and show solid magenta on purpose — load **`shaders_glsl/sharp-shimmerless-2-gamma-8bfbo-safe.glslp`** (for linear-light scaling without float FBOs), or switch RetroArch's video driver to **`glcore`** / **`vulkan`** and use `shaders_slang/`.
 
 ### Tunable Shader Parameters (RetroArch Menu)
 
@@ -113,7 +116,7 @@ Under **Quick Menu → Shaders → Shader Parameters**:
   * **`GAMMA_MODE` / `GAMMA_OUT`** — Keep the defaults (`GAMMA_MODE = 1`, `GAMMA_OUT = 2`, exact sRGB). Fast $\gamma = 2.0$ through the 8-bit sRGB intermediate crushes the darkest codes (`1–3/255`) to black.
   * **`FILTER_MODE`** / **`SNAP_INT_AXES`** — Same as the modern presets (`0` = Box default).
   * **`FLOAT_FBO_CANARY`** — Keep at `0`: an sRGB intermediate clamps alpha, so the float-FBO check is replaced by `SRGB_FBO_PROBE`.
-  * **`SRGB_FBO_PROBE`** — `1` (default) shows **solid magenta** if the driver silently gave Pass 0 a plain 8-bit framebuffer instead of sRGB, or decodes sRGB after filtering. It samples 32 points per frame in the vertex shader, so it costs almost nothing. Flat black or white frames cannot trip it; the first normal frame will. Set it to `0` only if a driver shows magenta while the image is otherwise correct.
+  * **`SRGB_FBO_PROBE`** — `1` (default) fills the screen with one solid color if the sRGB intermediate is not working: **cyan** = Pass 0 got a plain 8-bit framebuffer instead of sRGB; **yellow** = the GPU decodes sRGB after filtering; **green** = RetroArch's Original frame is flipped relative to the intermediate (a probe false alarm—the sRGB framebuffer itself works). It samples 32 points per frame in the vertex shader, so it costs almost nothing. Flat black or white frames cannot trip it; the first normal frame will. Set it to `0` to see the image anyway (expected to look correct after green).
 * **`sharp-shimmerless-2-gamma-modern` & `sharp-shimmerless-2-gamma-modern-hq`**:
   * **`GAMMA_MODE` / `GAMMA_OUT`** — Default is fast $\gamma = 2.0$ (`GAMMA_MODE = 0`, `GAMMA_OUT = 1`). Set `GAMMA_MODE = 1` and `GAMMA_OUT = 2` for exact piecewise sRGB EOTF/OETF.
   * **`FILTER_MODE`** — `0` = Box (default on `-gamma-modern`), `1` = Tent (default on `-gamma-modern-hq`), `2` = Hann.

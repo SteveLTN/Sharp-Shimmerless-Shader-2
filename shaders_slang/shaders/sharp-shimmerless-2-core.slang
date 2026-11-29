@@ -16,7 +16,7 @@
 #pragma parameter GAMMA_OUT "Gamma Output (0=Off, 1=Fast 2.0, 2=Exact sRGB)" 0.0 0.0 2.0 1.0
 #pragma parameter SNAP_INT_AXES "Snap Exact Integer Axes to Box" 1.0 0.0 1.0 1.0
 #pragma parameter FLOAT_FBO_CANARY "Require Float FBO (Magenta if Missing)" 1.0 0.0 1.0 1.0
-#pragma parameter SRGB_FBO_PROBE "Verify sRGB8 FBO (Magenta if Broken)" 0.0 0.0 1.0 1.0
+#pragma parameter SRGB_FBO_PROBE "Verify sRGB8 FBO (Cyan/Yellow/Green if Broken)" 0.0 0.0 1.0 1.0
 
 layout(push_constant) uniform Push
 {
@@ -46,7 +46,7 @@ layout(location = 0) out vec2 pixel;
 layout(location = 1) out vec2 invscale;
 layout(location = 2) out vec2 scale;
 layout(location = 3) out vec2 use_smooth;
-layout(location = 4) flat out float probe_fail;
+layout(location = 4) flat out float probe_code;
 
 vec3 srgb_eotf(vec3 c)
 {
@@ -62,10 +62,13 @@ float max3(vec3 v)
 // intermediate decodes texel centers to exactly the EOTF of the original frame; a silent RGBA8
 // fallback rounds linear values by up to 1/510, and decode-after-filter darkens edge midpoints
 // below the linear-light mean. Flat black/white frames cannot trip it (exact in every format).
+// Returns a failure code for the fragment stage: 0 = OK, 1 = not sRGB8 storage, 2 = sRGB decoded
+// after filtering, 3 = Original matches the intermediate only when flipped (a probe false alarm).
 float srgb_fbo_probe()
 {
     vec2 in_size = params.SourceSize.xy;
     float err_store = 0.0;
+    float err_flip = 0.0;
     float err_filter = 0.0;
     for (int j = 0; j < 4; j++) {
         for (int i = 0; i < 8; i++) {
@@ -75,18 +78,27 @@ float srgb_fbo_probe()
             vec3 l1 = textureLod(Source, (t + vec2(1.5, 0.5)) * params.SourceSize.zw, 0.0).rgb;
             vec3 lm = textureLod(Source, (t + vec2(1.0, 0.5)) * params.SourceSize.zw, 0.0).rgb;
             vec3 o0 = srgb_eotf(textureLod(Original, (t + 0.5) * params.OriginalSize.zw, 0.0).rgb);
+            vec2 t_flip = vec2(t.x + 0.5, in_size.y - t.y - 0.5);
+            vec3 o_flip = srgb_eotf(textureLod(Original, t_flip * params.OriginalSize.zw, 0.0).rgb);
             err_store = max(err_store, max3(abs(l0 - o0)));
+            err_flip = max(err_flip, max3(abs(l0 - o_flip)));
             // 0.01 stays above hardware midpoint-weight error (<= 1/256 of the texel difference).
             err_filter = max(err_filter, max3(0.5 * (l0 + l1) - lm));
         }
     }
-    return max(step(0.0005, err_store), step(0.01, err_filter));
+    if (err_store > 0.0005 && err_flip <= 0.0005) {
+        return 3.0;
+    }
+    if (err_filter > 0.01) {
+        return 2.0;
+    }
+    return step(0.0005, err_store);
 }
 
 void main()
 {
     gl_Position = global.MVP * Position;
-    probe_fail = params.SRGB_FBO_PROBE > 0.5 ? srgb_fbo_probe() : 0.0;
+    probe_code = params.SRGB_FBO_PROBE > 0.5 ? srgb_fbo_probe() : 0.0;
     vec2 raw_scale = params.OutputSize.xy * params.SourceSize.zw;
     pixel = TexCoord * params.OutputSize.xy;
     invscale = params.SourceSize.xy * params.OutputSize.zw;
@@ -102,13 +114,16 @@ layout(location = 0) in vec2 pixel;
 layout(location = 1) in vec2 invscale;
 layout(location = 2) in vec2 scale;
 layout(location = 3) in vec2 use_smooth;
-layout(location = 4) flat in float probe_fail;
+layout(location = 4) flat in float probe_code;
 layout(location = 0) out vec4 FragColor;
 
 void main()
 {
-    if (probe_fail > 0.5) {
-        FragColor = vec4(1.0, 0.0, 1.0, 1.0);
+    // One solid color per probe failure, distinct from the float canary's magenta:
+    // cyan = not sRGB8 storage, yellow = decoded after filtering, green = flipped Original (false alarm).
+    if (probe_code > 0.5) {
+        FragColor = probe_code > 2.5 ? vec4(0.0, 1.0, 0.0, 1.0)
+                  : (probe_code > 1.5 ? vec4(1.0, 1.0, 0.0, 1.0) : vec4(0.0, 1.0, 1.0, 1.0));
         return;
     }
     // Snap to exact output pixel centers to eliminate hardware barycentric interpolation jitter.
