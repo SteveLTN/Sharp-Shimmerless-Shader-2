@@ -14,8 +14,9 @@ The following details were verified on one Rocknix `20261101` RK3326 handheld on
 - RetroArch built with GLSL, Slang, OpenGL, OpenGLES, and Vulkan support.
 - Local GPU verification passed for the 2-pass `RGBA16F` pipeline and the magenta canary test, and for the former 1-pass `8bfbo-safe` shader (since replaced).
 - Legacy `gl` plus the 2-pass `-gamma-modern` GLSL preset **did not work** on this image. RetroArch logged that floating-point FBOs were unsupported, fell back to UNORM, and displayed solid magenta.
-- On legacy `gl`, use **`shaders_glsl/sharp-shimmerless-2-gamma-8bfbo-safe.glslp`**, now a 2-pass preset with an 8-bit sRGB intermediate (or **`sharp-shimmerless-2-non-gamma-fast.glslp`** for maximum speed). The sRGB-intermediate version has not yet been run on this image: confirm smooth motion and a normal (non-cyan) image during gameplay; its `SRGB_FBO_PROBE` shows cyan if the sRGB framebuffer is missing or decoded after filtering.
-- Vulkan detected the Mali-G31, and the Vulkan/Slang configuration was installed. Runtime visual validation is still required; do not describe it as confirmed working solely from driver detection.
+- On legacy `gl`, use **`shaders_glsl/sharp-shimmerless-2-gamma-8bfbo-safe-slow.glslp`** for linear-light scaling only after confirming acceptable performance (or **`sharp-shimmerless-2-non-gamma-fast.glslp`** for maximum speed).
+- Vulkan detected the Mali-G31, and the Vulkan/Slang configuration was installed. On 2026-12-02, all four current Slang presets passed short RetroArch 1.22.2 launch tests without shader-compilation, SPIR-V-reflection, or preset-loading errors. Runtime visual validation is still required; do not describe rendering as confirmed working solely from driver detection or successful shader loading.
+- RetroArch 1.22.2 rejects all vertex-stage sampled images during Slang reflection. Keep Slang sampler declarations and texture reads inside the fragment stage.
 
 ### TF1 and TF2 storage mapping
 
@@ -78,10 +79,10 @@ For Vulkan/Slang, `/storage/shaders/sharp-shimmerless-2-gamma-modern.slangp` con
 #reference "/roms/shaders/Sharp-Shimmerless-Shader-2/shaders_slang/sharp-shimmerless-2-gamma-modern.slangp"
 ```
 
-For legacy `gl` / GLSL (no float FBO needed), `/storage/shaders/sharp-shimmerless-2-gamma-8bfbo-safe.glslp` contains:
+For legacy `gl` / GLSL (no float FBO needed), `/storage/shaders/sharp-shimmerless-2-gamma-8bfbo-safe-slow.glslp` contains:
 
 ```text
-#reference "/roms/shaders/Sharp-Shimmerless-Shader-2/shaders_glsl/sharp-shimmerless-2-gamma-8bfbo-safe.glslp"
+#reference "/roms/shaders/Sharp-Shimmerless-Shader-2/shaders_glsl/sharp-shimmerless-2-gamma-8bfbo-safe-slow.glslp"
 ```
 
 The standard Vulkan/Slang configuration used for this example is:

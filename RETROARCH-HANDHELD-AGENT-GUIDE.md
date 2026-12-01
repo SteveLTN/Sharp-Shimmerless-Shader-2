@@ -41,23 +41,20 @@ Select the shader language from RetroArch's active video driver:
 | `vulkan` | `shaders_slang/` | Preferred where the device and core work correctly with Vulkan. |
 | `glcore` | `shaders_slang/` | Use Slang rather than the legacy GLSL presets. |
 | `metal`, `d3d11`, `d3d12` | `shaders_slang/` | Relevant to non-Linux RetroArch systems using the same shader package. |
-| `gl` / OpenGL ES | `shaders_glsl/` | Legacy GLSL path. Use `-gamma-8bfbo-safe` (or `-non-gamma-fast`) when float FBOs are unavailable. |
+| `gl` / OpenGL ES | `shaders_glsl/` | Legacy GLSL path. Use `-gamma-8bfbo-safe-slow` after a performance check (or `-non-gamma-fast`) when float FBOs are unavailable. |
 
-Then select from the 5 symmetrical presets (identical names in both `shaders_glsl/` and `shaders_slang/`):
+Then select from the 4 symmetrical presets (identical names in both `shaders_glsl/` and `shaders_slang/`):
 
 | Preset | Passes | Float FBO | Intended use |
 | --- | ---: | :---: | --- |
 | `sharp-shimmerless-2-gamma-modern` | 2 | Yes | Default for modern drivers (`vulkan`, `glcore`, `metal`, `d3d11/12`, desktop `gl`) on 640×480 / general displays. |
-| `sharp-shimmerless-2-gamma-8bfbo-safe` | 2 | No (8-bit sRGB) | Recommended linear-light preset for legacy `gl` / GLES 3 drivers without float FBOs. Exact sRGB through an `SRGB8_ALPHA8` intermediate; similar cost to `-gamma-modern`. |
-| `sharp-shimmerless-2-gamma-8bfbo-safe-slow` | 1 | No | Last-resort linear-light fallback when `-gamma-8bfbo-safe` shows cyan/yellow. Correct but slow on low-end GPUs; do not recommend it ahead of `-non-gamma-fast` there without a performance check. |
+| `sharp-shimmerless-2-gamma-8bfbo-safe-slow` | 1 | No | Linear-light fallback for drivers without float FBOs. Correct but deliberately explicit about its high cost on low-end GPUs; do not recommend it ahead of `-non-gamma-fast` without a performance check. |
 | `sharp-shimmerless-2-non-gamma-fast` | 1 | No | Maximum-speed 1-tap sRGB path for ultra-constrained GPUs. |
 | `sharp-shimmerless-2-gamma-modern-hq` | 2 | Yes | Smooth Tent/Hann filter with integer-axis snap for high-PPI displays on modern drivers. |
 
 The two-pass `-gamma-modern` presets set `float_framebuffer0 = true`. On legacy `gl`, RetroArch may silently substitute an 8-bit UNORM intermediate. The shader detects this with an alpha canary and intentionally displays solid magenta rather than crushing dark colors.
 
-The `-gamma-8bfbo-safe` preset instead sets `srgb_framebuffer0 = true`, disables that alpha canary (`FLOAT_FBO_CANARY = 0`), and enables `SRGB_FBO_PROBE`. The probe fills the screen with one solid color, distinct from the float canary's magenta: **cyan** = Pass 0 got a plain 8-bit framebuffer instead of sRGB; **yellow** = the GPU decodes sRGB after filtering; **green** = RetroArch's Original frame is flipped relative to the intermediate (a probe false alarm—the sRGB framebuffer itself works). It cannot trip on flat black or white frames, so judge it on normal gameplay. On cyan or yellow, offer `-non-gamma-fast` on `gl`, or Slang with `vulkan` / `glcore`. On green, the preset itself works; set `SRGB_FBO_PROBE = 0` and record the finding. Magenta on this preset means its parameter values were not applied (`FLOAT_FBO_CANARY` stayed at `1`).
-
-A magenta screen means the current driver/FBO path is incompatible with the selected 2-pass preset. It does not identify a defective shader file. Confirm the driver and logs, then offer to switch to **`sharp-shimmerless-2-gamma-8bfbo-safe.glslp`** (stays on `gl` with linear-light gamma) or switch to Slang with `vulkan` / `glcore`.
+A magenta screen means the current driver/FBO path is incompatible with the selected 2-pass preset. It does not identify a defective shader file. Confirm the driver and logs, then offer to switch to **`sharp-shimmerless-2-gamma-8bfbo-safe-slow.glslp`** after explaining its performance cost (stays on `gl` with linear-light gamma), use `-non-gamma-fast` for maximum speed, or switch to Slang with `vulkan` / `glcore`.
 
 ## Discover the device before deployment
 

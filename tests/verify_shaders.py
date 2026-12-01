@@ -445,7 +445,6 @@ def max_rgb_diff(a: bytes, b: bytes) -> int:
 def test_presets_and_structure() -> None:
     preset_specs = [
         ("sharp-shimmerless-2-gamma-modern", 2, None),
-        ("sharp-shimmerless-2-gamma-8bfbo-safe", 2, None),
         ("sharp-shimmerless-2-gamma-8bfbo-safe-slow", 1, "false"),
         ("sharp-shimmerless-2-non-gamma-fast", 1, "true"),
         ("sharp-shimmerless-2-gamma-modern-hq", 2, None),
@@ -476,16 +475,7 @@ def test_presets_and_structure() -> None:
                 assert cfg.get("scale_type0") == "source", f"{rel}: pass 0 must use scale_type0 = source"
                 assert float(cfg.get("scale0", "0")) == 1.0, f"{rel}: pass 0 must use scale0 = 1.0"
                 assert cfg.get("filter_linear1") == "true", f"{rel}: pass 1 must enable filter_linear1"
-                if stem.endswith("-8bfbo-safe"):
-                    assert cfg.get("srgb_framebuffer0") == "true", f"{rel}: pass 0 must enable srgb_framebuffer0"
-                    assert "float_framebuffer0" not in cfg, f"{rel}: must not request float_framebuffer0"
-                    # Hardware sRGB decode is the exact curve, so encode/decode must both be exact sRGB;
-                    # the float-only alpha canary must be off because sRGB8 clamps alpha to 1.0.
-                    assert float(cfg["GAMMA_MODE"]) == 1.0 and float(cfg["GAMMA_OUT"]) == 2.0, f"{rel}: must use exact sRGB in/out"
-                    assert float(cfg["FLOAT_FBO_CANARY"]) == 0.0, f"{rel}: must disable FLOAT_FBO_CANARY"
-                    assert float(cfg["SRGB_FBO_PROBE"]) == 1.0, f"{rel}: must enable SRGB_FBO_PROBE"
-                else:
-                    assert cfg.get("float_framebuffer0") == "true", f"{rel}: pass 0 must enable float_framebuffer0"
+                assert cfg.get("float_framebuffer0") == "true", f"{rel}: pass 0 must enable float_framebuffer0"
             else:
                 assert "float_framebuffer0" not in cfg, f"{rel}: 1-pass preset must not request float_framebuffer0"
                 assert cfg.get("filter_linear0") == expected_filter0, f"{rel}: expected filter_linear0 = {expected_filter0}"
@@ -523,7 +513,7 @@ def test_presets_and_structure() -> None:
         "8bfbo-safe-slow fragment precision must precede out vec4 FragColor for GLSL ES 3.00"
     )
 
-    print("[PASS] Symmetrical 5-preset structure (GLSL + Slang), extras layout, GLES sampler precision, and parameters")
+    print("[PASS] Symmetrical 4-preset structure (GLSL + Slang), extras layout, GLES sampler precision, and parameters")
 
 
 def test_box_equivalence_and_padding(gl: GLContext) -> None:
@@ -565,7 +555,7 @@ SRGB8_PASS1 = {"GAMMA_OUT": 2.0, "SNAP_INT_AXES": 1.0, "FLOAT_FBO_CANARY": 0.0, 
 
 
 def render_srgb8_2pass(gl: GLContext, in_rgba: bytes, in_sz, tex_sz, out_sz, filter_mode: float = 0.0) -> bytes:
-    """Render the -gamma-8bfbo-safe pipeline: exact-sRGB linearize into GL_SRGB8_ALPHA8, then core."""
+    """Render exact-sRGB linearization into GL_SRGB8_ALPHA8, then the shared two-pass core."""
     return gl.render_2pass(
         (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-linearize.glsl").read_text(),
         (ROOT / "shaders_glsl/shaders/sharp-shimmerless-2-core.glsl").read_text(),
@@ -1055,6 +1045,13 @@ def test_slang_syntax_parity() -> None:
         src = (ROOT / rel).read_text()
         assert "#version 450" in src, f"{rel} missing #version 450"
         assert "#pragma stage vertex" in src and "#pragma stage fragment" in src, f"{rel} missing stage pragmas"
+        vertex_visible_src = src.split("#pragma stage fragment", 1)[0]
+        assert "sampler2D" not in vertex_visible_src, (
+            f"{rel} declares a sampler visible to its vertex stage; RetroArch rejects vertex sampled images during SPIR-V reflection"
+        )
+        assert not re.search(r"\btexture(?:Lod)?\s*\(", vertex_visible_src), (
+            f"{rel} samples a texture in its vertex stage; RetroArch rejects vertex sampled images during SPIR-V reflection"
+        )
         assert "layout(push_constant) uniform Push" in src, f"{rel} missing Push block"
         assert "layout(std140, set = 0, binding = 0) uniform UBO" in src, f"{rel} missing UBO block"
         assert "layout(set = 0, binding = 2) uniform sampler2D Source;" in src, f"{rel} missing Source sampler"

@@ -26,7 +26,7 @@ Settings live in `/userdata/system/knulli.conf` (not `batocera.conf`). This devi
 
 ```ini
 global.gfxbackend=gl
-global.shaderset=sharp-shimmerless-2-gamma-8bfbo-safe
+global.shaderset=sharp-shimmerless-2-gamma-8bfbo-safe-slow
 ```
 
 The shader files sit in three places under `/userdata/shaders/`:
@@ -40,14 +40,14 @@ The shader files sit in three places under `/userdata/shaders/`:
 Each wrapper references the repository tree with a relative path, for example:
 
 ```text
-#reference "../Sharp-Shimmerless-Shader-2/shaders_glsl/sharp-shimmerless-2-gamma-8bfbo-safe.glslp"
+#reference "../Sharp-Shimmerless-Shader-2/shaders_glsl/sharp-shimmerless-2-gamma-8bfbo-safe-slow.glslp"
 ```
 
 Each shader set names the wrapper without an extension, and turns shaders off for LCD and Game & Watch systems:
 
 ```yaml
 default:
-  shader: ss2-presets/sharp-shimmerless-2-gamma-8bfbo-safe
+  shader: ss2-presets/sharp-shimmerless-2-gamma-8bfbo-safe-slow
 lcdgames:
   shader: none
 gameandwatch:

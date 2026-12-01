@@ -10,8 +10,8 @@
  * corners perform 4 fetches.
  *
  * Slow on low-end GPUs: all gamma math and up to 4 taps run per output pixel (~20-30 FPS
- * at 640x480 on RK3326 Mali-G31 legacy gl). Prefer sharp-shimmerless-2-gamma-8bfbo-safe where
- * its sRGB intermediate works; this is the fallback when it does not.
+ * at 640x480 on RK3326 Mali-G31 legacy gl). Use gamma-modern with a floating-point
+ * intermediate where available, or non-gamma-fast when performance is the priority.
  */
 
 #pragma parameter FILTER_MODE "Filter (0=Box, 1=Tent, 2=Hann)" 0.0 0.0 2.0 1.0
